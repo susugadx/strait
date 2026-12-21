@@ -6,6 +6,7 @@ import sys
 from smoke import DENIED, McpClient, check_scope_denials, check_tool_list, expect_rpc_error
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "local"))
+from actions import allow_actions, check_event, defer, receipt
 from folio import configure, correct, save
 from lab import OTHER, fixture, laboratory, uid
 
@@ -46,6 +47,7 @@ def run(lab, purpose):
         assert first == lab.post("work", read)
         work = first["result"]
         assert work["operation"] == "read_work" and work["scope"] == scope
+        assert work["actions"] == [] and work["can_record_action"] is False
         draft, = work["drafts"]
         sources = work["sources"]
         assert draft["artifact_id"] == saved["artifact_id"]
@@ -107,10 +109,30 @@ def run(lab, purpose):
             assert saved_child["cited_sources"] == draft["cited_sources"]
             assert saved_child["cited_content"] == draft["cited_content"]
 
+        allow_actions(lab, scope)
+        pending = defer(saved)
+        args = {key: value for key, value in pending.items() if key != "operation"}
+        expect_rpc_error(client.request("tools/call", {"name": "record_action", "arguments": args}), -32602)
+        assert client.read_work(scope) == revised
+        assert lab.post("action", pending)["result"] == receipt(pending)
+        first, = client.read_work(scope)["result"]["actions"]
+        check_event(first, pending)
+        skipped = {**pending, "request_id": uid(1050), "disposition": "rejected",
+                   "note": "改訂を確認し、初版の対応を見送った。", "review_at": None}
+        assert lab.post("action", skipped)["result"] == receipt(skipped)
+        web = lab.post("work", read)
+        assert web["result"]["can_record_action"] is True
+        mcp = client.read_work(scope)
+        assert mcp == {"status": "ok", "result": {**web["result"], "can_record_action": False}}
+        again, second = mcp["result"]["actions"]
+        assert again == first
+        check_event(second, skipped)
+        assert mcp["result"]["drafts"] == versions
+        check_scope_denials(client, scope)
         lab.sql("DELETE FROM strait.work_grants WHERE entry='mcp'")
         assert client.read_work(scope) == DENIED
-        assert lab.post("work", read) == revised
-    print(f"PASS: {purpose} Web 保存、MCP で再開、訂正前後の引用・改訂と派生元、範囲と書込の拒否、接続中の許諾撤回")
+        assert lab.post("work", read) == web
+    print(f"PASS: {purpose} Web 保存、MCP で再開、訂正・派生元と保留から見送り、範囲と書込の拒否、接続中の許諾撤回")
 
 
 if __name__ == "__main__":

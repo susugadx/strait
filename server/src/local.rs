@@ -130,6 +130,17 @@ pub async fn execute_work(entry: Entry, input: &[u8]) -> serde_json::Value {
         .unwrap_or_else(|code| serde_json::json!(Response::Error { code }))
 }
 
+pub async fn web_action(input: &[u8]) -> serde_json::Value {
+    let call = async {
+        let ctx = Context::load(Entry::Web)?;
+        crate::action::execute(&ctx, input).await
+    };
+    tokio::time::timeout(Duration::from_secs(12), call)
+        .await
+        .unwrap_or(Err(ErrorCode::Unavailable))
+        .unwrap_or_else(|code| serde_json::json!(Response::Error { code }))
+}
+
 pub async fn web_contacts(input: &[u8]) -> serde_json::Value {
     let call = async {
         let ctx = Context::load(Entry::Web)?;

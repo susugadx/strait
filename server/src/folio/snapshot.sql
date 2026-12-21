@@ -41,6 +41,13 @@ WITH inputs AS (
 SELECT w.objective,latest.run_id,
        to_jsonb(ARRAY(SELECT jsonb_build_object('run_id',m.run_id,'newest',m.newest,'evidence',m.evidence,'content',m.content)
                       FROM materials m ORDER BY m.period_start,m.source_id,m.revision)) AS materials,
-       to_jsonb(ARRAY(SELECT to_jsonb(d) FROM drafts d ORDER BY d.artifact_id,d.revision)) AS drafts
+       to_jsonb(ARRAY(SELECT to_jsonb(d) FROM drafts d ORDER BY d.artifact_id,d.revision)) AS drafts,
+       strait_lab.may_record_action() AS can_record_action,
+       to_jsonb(ARRAY(SELECT jsonb_build_object(
+           'action_id',e.action_id,'artifact_id',e.artifact_id,'revision',e.revision,
+           'disposition',e.disposition,'note',e.note,'recorded_at',e.recorded_at,
+           'implementation_id',e.implementation_id,'performed_at',e.performed_at,'review_at',e.review_at)
+           FROM strait_lab.action_events e
+           WHERE e.business_id=$1 AND e.purpose=$2 AND e.work_id=$3 ORDER BY e.event_id)) AS actions
 FROM strait.works w CROSS JOIN latest
 WHERE w.business_id=$1 AND w.purpose=$2 AND w.work_id=$3;
