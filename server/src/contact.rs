@@ -57,7 +57,7 @@ pub(super) async fn check_read(tx: &Transaction<'_>, ctx: &Context) -> Result<bo
     if ctx.session.entry != Entry::Web {
         return Err(Denied);
     }
-    access::authorized(tx, ctx.session, ctx.scope, Operation::ReadWork).await
+    access::authorized(tx, ctx, ctx.scope, Operation::ReadWork).await
 }
 
 pub(super) async fn execute(ctx: &Context, input: &[u8]) -> Result<Value, ErrorCode> {

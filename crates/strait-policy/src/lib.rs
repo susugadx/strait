@@ -70,14 +70,47 @@ pub fn authorize(
                 Operation::SaveDraft | Operation::RequestResearch
             )
     );
+    if !supported {
+        return Err(Denied);
+    }
+    authorize_matching_grant(session, scope, operation, current)
+}
+
+/// 同じ取引の `begin_mcp` で接続別の資格、対象、操作を照合した結果を渡す。
+/// 許可が確認できた場合だけ `Some` とし、確認できなかった場合は `None` とする。
+/// 返却値に処理対象の存在や拒否理由の詳細を含めない。
+pub fn authorize_issued_mcp(
+    session: Session,
+    scope: WorkScope,
+    operation: Operation,
+    current: Option<Grant>,
+) -> Result<(), Denied> {
+    if !matches!(
+        (session.entry, scope.purpose, operation),
+        (
+            Entry::Mcp,
+            Purpose::Sales | Purpose::Acquisition | Purpose::ClientOperations,
+            Operation::ReadWork | Operation::SaveDraft
+        )
+    ) {
+        return Err(Denied);
+    }
+    authorize_matching_grant(session, scope, operation, current)
+}
+
+fn authorize_matching_grant(
+    session: Session,
+    scope: WorkScope,
+    operation: Operation,
+    current: Option<Grant>,
+) -> Result<(), Denied> {
     let requested = Grant {
         actor_id: session.actor_id,
         entry: session.entry,
         scope,
         operation,
     };
-    if supported && scope.business_id == session.selected_business_id && current == Some(requested)
-    {
+    if scope.business_id == session.selected_business_id && current == Some(requested) {
         Ok(())
     } else {
         Err(Denied)
