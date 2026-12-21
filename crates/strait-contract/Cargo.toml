@@ -1,0 +1,12 @@
+[package]
+name = "strait-contract"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Strait の Web と専用 MCP が共有する業務操作の JSON 契約"
+
+[dependencies]
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.157"
+time = { version = "0.3.47", features = ["serde-well-known", "macros"] }
+uuid = "1.23.3"

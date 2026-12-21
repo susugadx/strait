@@ -1,0 +1,173 @@
+{
+  "status": "ok",
+  "result": {
+    "operation": "read_work",
+    "scope": {
+      "business_id": "00000000-0000-4000-8000-000000000001",
+      "purpose": "sales",
+      "work_id": "00000000-0000-4000-8000-000000000003"
+    },
+    "target": {
+      "region": "架空市",
+      "industry": "自転車修理"
+    },
+    "period": {
+      "start_at": "2026-12-01T00:00:00+09:00",
+      "end_at": "2027-01-01T00:00:00+09:00",
+      "time_zone": "+09:00"
+    },
+    "candidates": [
+      {
+        "candidate_id": "00000000-0000-4000-8000-00000000000b",
+        "name": "架空の青店",
+        "in_comparison": true,
+        "region": "架空市",
+        "industry": "自転車修理",
+        "checked_at": "2026-12-15T10:30:00+09:00",
+        "proposal_basis": "公開案内に電話予約の記載がある。",
+        "unverified": [
+          "オンライン予約の導入状況"
+        ],
+        "evidence": [
+          {
+            "source": {
+              "source_id": "00000000-0000-4000-8000-000000000005",
+              "revision": 1
+            },
+            "locator": "https://blue.example.invalid/contact",
+            "published_at": null,
+            "period": null,
+            "usage_terms": "架空資料の比較用",
+            "acquired_at": "2026-12-15T10:00:00+09:00"
+          }
+        ]
+      },
+      {
+        "candidate_id": "00000000-0000-4000-8000-00000000000c",
+        "name": "架空の緑店",
+        "in_comparison": true,
+        "region": "架空市",
+        "industry": "自転車修理",
+        "checked_at": "2026-12-16T10:30:00+09:00",
+        "proposal_basis": "公開案内に予約用フォームの記載がある。",
+        "unverified": [
+          "予約の受付件数"
+        ],
+        "evidence": [
+          {
+            "source": {
+              "source_id": "00000000-0000-4000-8000-000000000007",
+              "revision": 2
+            },
+            "locator": "https://green.example.invalid/contact",
+            "published_at": null,
+            "period": null,
+            "usage_terms": "架空資料の比較用",
+            "acquired_at": "2026-12-16T10:00:00+09:00"
+          }
+        ]
+      }
+    ],
+    "metrics": [
+      {
+        "name": "受領した返信",
+        "kind": "other",
+        "unit": "件",
+        "observation": {
+          "state": "measured",
+          "outcome_id": "00000000-0000-4000-8000-000000000060",
+          "revision": 1,
+          "finality": "provisional",
+          "value": "0",
+          "evidence": {
+            "source": {
+              "source_id": "00000000-0000-4000-8000-000000000061",
+              "revision": 2
+            },
+            "locator": "https://metrics.example.invalid/replies",
+            "published_at": null,
+            "period": {
+              "start_at": "2026-12-01T00:00:00+09:00",
+              "end_at": "2027-01-01T00:00:00+09:00",
+              "time_zone": "+09:00"
+            },
+            "usage_terms": "架空の月次集計用",
+            "acquired_at": "2026-12-17T10:00:00+09:00"
+          }
+        }
+      },
+      {
+        "name": "相談予約",
+        "kind": "other",
+        "unit": "件",
+        "observation": {
+          "state": "not_acquired"
+        }
+      },
+      {
+        "name": "相談記録",
+        "kind": "other",
+        "unit": "件",
+        "observation": {
+          "state": "missing"
+        }
+      },
+      {
+        "name": "来店予約",
+        "kind": "other",
+        "unit": "件",
+        "observation": {
+          "state": "not_connected"
+        }
+      },
+      {
+        "name": "案内の閲覧",
+        "kind": "other",
+        "unit": "件",
+        "observation": {
+          "state": "failed"
+        }
+      },
+      {
+        "name": "問い合わせ",
+        "kind": "other",
+        "unit": "件",
+        "observation": {
+          "state": "denied"
+        }
+      }
+    ],
+    "drafts": [
+      {
+        "artifact_id": "00000000-0000-4000-8000-000000000006",
+        "revision": 1,
+        "cited_metrics": [],
+        "cited_sources": [
+          {
+            "source": {
+              "source_id": "00000000-0000-4000-8000-000000000005",
+              "revision": 1
+            },
+            "locator": "https://blue.example.invalid/contact",
+            "published_at": null,
+            "period": null,
+            "usage_terms": "架空資料の比較用",
+            "acquired_at": "2026-12-15T10:00:00+09:00"
+          }
+        ],
+        "draft": {
+          "candidate_id": "00000000-0000-4000-8000-00000000000b",
+          "proposal": "架空の青店へ、予約案内ページの見直しを提案する。",
+          "outreach": "予約の受付方法についてお話を伺えますか。",
+          "outcome_versions": [],
+          "source_versions": [
+            {
+              "source_id": "00000000-0000-4000-8000-000000000005",
+              "revision": 1
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

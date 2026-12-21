@@ -32,9 +32,14 @@ cargo run --locked --manifest-path server/Cargo.toml --bin strait-worker
 
 リポジトリのルートで、CI と同じコマンドを実行します。テストでは `/health` の `200`、未登録パスの `404`、通常のリクエストで未信頼のホストを拒否する `400`、別プロセスで実行したワーカーの終了コードと標準エラーを確認します。
 
+サーバーと独立したクレートを Bash で順に検査します。[共通の入出力例](api.md)の試験も含みます。
+
 ```sh
-cargo fmt --manifest-path server/Cargo.toml --all --check
-cargo test --locked --manifest-path server/Cargo.toml
+set -euo pipefail
+for manifest in server/Cargo.toml crates/*/Cargo.toml; do
+  cargo fmt --manifest-path "$manifest" --all --check
+  cargo test --locked --manifest-path "$manifest"
+done
 ```
 
 ## 公開前に確認する
@@ -45,6 +50,6 @@ Linux x86_64 のクリーンなチェックアウトで、リポジトリのル�
 bash .github/check-publication.sh
 ```
 
-CI でも同じ検査を実行します。スクリプトは Gitleaks と cargo-deny の配布物を取得して SHA-256 を照合します。作業ディレクトリ内の秘密情報の候補と、サーバーの依存元、既知の問題、[ライセンスの許可一覧](../.github/deny.toml)を確認します。依存パッケージと公開アドバイザリの取得には通信が必要です。
+CI でも同じ検査を実行します。スクリプトは Gitleaks と cargo-deny の配布物を取得して SHA-256 を照合します。作業ディレクトリ内の秘密情報の候補と、各パッケージの依存元、既知の問題、[ライセンスの許可一覧](../.github/deny.toml)を確認します。依存パッケージと公開アドバイザリの取得には通信が必要です。
 
 警告や失敗の原因を調べ、公開できない内容をログや Issue に貼らないでください。過去のコミット、第三者の表示義務、公開する文章や画像は[公開範囲](../SECURITY.md)に沿って個別にも確認します。
