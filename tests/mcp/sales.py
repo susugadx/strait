@@ -2,7 +2,7 @@
 from pathlib import Path
 import sys
 
-from smoke import McpClient, check_stdio, expect_rpc_error
+from smoke import LOCAL_PURPOSES, McpClient, check_stdio, expect_rpc_error
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "local"))
 from lab import OTHER, SCOPE, fixture, laboratory, packet, uid
 
@@ -10,8 +10,9 @@ from lab import OTHER, SCOPE, fixture, laboratory, packet, uid
 def run(lab):
     with McpClient([str(lab.path / "strait-mcp")], env={}) as client:
         client.initialize()
-        assert client.read_work({"purpose": "sales"}) == {"status": "error", "code": "invalid_input"}
-        assert client.read_work(SCOPE) == {"status": "error", "code": "unavailable"}
+        for purpose in LOCAL_PURPOSES:
+            assert client.read_work({"purpose": purpose}) == {"status": "error", "code": "invalid_input"}
+            assert client.read_work({**SCOPE, "purpose": purpose}) == {"status": "error", "code": "unavailable"}
     with lab.http():
         save = fixture("save_draft.request")
         read = fixture("read_work.request")

@@ -22,8 +22,8 @@ def configure(lab, purpose, after="after"):
     return scope
 
 
-def correct(lab, scope):
-    _load(lab, scope, 2, fixture("report/corrected"))
+def correct(lab, scope, after="corrected"):
+    _load(lab, scope, 2, fixture("report/" + after))
 
 
 def save(scope):

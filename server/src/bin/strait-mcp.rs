@@ -2,7 +2,7 @@ use std::{io, process::ExitCode, time::Duration};
 
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json, value::RawValue};
-use strait_contract::{ErrorCode, Response};
+use strait_contract::{ErrorCode, Response, WorkScope};
 use strait_policy::Entry;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -222,7 +222,7 @@ fn tool_list() -> Value {
     json!({
         "tools": [{
             "name": TOOL_NAME,
-            "description": "ローカルで許可された営業の仕事の条件、根拠、下書きを読む。",
+            "description": "ローカルで選択し、閲覧を許可された営業・自社集客・顧客運用の仕事の根拠と下書きを読む。",
             "annotations": {"readOnlyHint": true, "openWorldHint": false},
             "inputSchema": {
                 "type": "object",
@@ -231,7 +231,7 @@ fn tool_list() -> Value {
                         "type": "object",
                         "properties": {
                             "business_id": id,
-                            "purpose": {"type":"string", "enum": ["sales"]},
+                            "purpose": {"type":"string", "enum": ["sales", "acquisition", "client_operations"]},
                             "work_id": id
                         },
                         "required": ["business_id", "purpose", "work_id"],
@@ -246,26 +246,26 @@ fn tool_list() -> Value {
 }
 
 async fn read_work(arguments: Option<&RawValue>) -> Value {
-    let response = match arguments.and_then(decode_object::<ReadWorkArgs<'_>>) {
+    // 起動設定が欠けていても、ツール引数の形式エラーを先に返す。
+    let args = arguments
+        .and_then(decode_object::<ReadWorkArgs<'_>>)
+        .filter(|args| decode_object::<WorkScope>(args.scope).is_some());
+    let response = match args {
         Some(args) => {
             // 生の scope を渡し、重複キーを失わず共通契約で検査する。
             let input = format!(
                 r#"{{"operation":"read_work","scope":{}}}"#,
                 args.scope.get()
             );
-            strait_server::execute_local(Entry::Mcp, input.as_bytes()).await
+            strait_server::execute_work(Entry::Mcp, input.as_bytes()).await
         }
-        None => Response::Error {
+        None => json!(Response::Error {
             code: ErrorCode::InvalidInput,
-        },
+        }),
     };
-    let text = serde_json::to_string(&response);
-    let is_error = matches!(response, Response::Error { .. }) || text.is_err();
     json!({
-        "isError": is_error,
-        "content": [{"type": "text", "text": text.unwrap_or_else(|_| {
-            r#"{"status":"error","code":"unavailable"}"#.to_owned()
-        })}]
+        "isError": response["status"] == "error",
+        "content": [{"type": "text", "text": response.to_string()}]
     })
 }
 
