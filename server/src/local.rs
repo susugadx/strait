@@ -12,6 +12,26 @@ use crate::{contact, sales};
 pub(crate) struct Context {
     pub scope: WorkScope,
     pub session: Session,
+    pub issuance: Option<Uuid>,
+    pub may_save: bool,
+}
+
+// 資格を指定した起動では、誤設定があっても既定の閲覧経路へ戻さない。
+fn mcp_access() -> Result<Option<(Uuid, bool)>, ErrorCode> {
+    let flag = env::var_os("STRAIT_MCP_SAVE_DRAFT");
+    if flag.is_none() && env::var_os("STRAIT_MCP_ISSUANCE").is_none() {
+        return Ok(None);
+    }
+    let key = id("STRAIT_MCP_ISSUANCE").map_err(|_| ErrorCode::Denied)?;
+    Ok(Some((
+        crate::access::uuid(key),
+        flag.as_deref() == Some("1".as_ref()),
+    )))
+}
+
+/// 起動時に保存ツールを表示するかだけを決める。操作の許可は毎回 DB と照合する。
+pub fn mcp_save_enabled() -> bool {
+    matches!(mcp_access(), Ok(Some((_, true))))
 }
 
 fn id(key: &str) -> Result<Id, ErrorCode> {
@@ -41,8 +61,15 @@ impl Context {
             Entry::Mcp => id("STRAIT_MCP_ACTOR")?,
             _ => return Err(ErrorCode::Denied),
         };
+        let issued = if entry == Entry::Mcp {
+            mcp_access()?
+        } else {
+            None
+        };
         Ok(Self {
             scope,
+            issuance: issued.map(|(key, _)| key),
+            may_save: entry == Entry::Web || matches!(issued, Some((_, true))),
             session: Session {
                 actor_id: number(actor),
                 selected_business_id: number(scope.business_id),
@@ -53,17 +80,16 @@ impl Context {
 
     async fn run(&self, request: Request) -> Result<Response, ErrorCode> {
         if request.scope() != self.scope
-            || !matches!(
-                (self.session.entry, &request),
-                (Entry::Web | Entry::Mcp, Request::ReadWork { .. })
-                    | (Entry::Web, Request::SaveDraft { .. })
-                    | (Entry::Web, Request::RequestResearch { .. })
-            )
+            || !match &request {
+                Request::ReadWork { .. } => true,
+                Request::SaveDraft { .. } => self.may_save,
+                Request::RequestResearch { .. } => self.session.entry == Entry::Web,
+            }
         {
             return Err(ErrorCode::Denied);
         }
         let mut client = connect().await?;
-        sales::execute(&mut client, self.session, &request).await
+        sales::execute(&mut client, self, &request).await
     }
 }
 

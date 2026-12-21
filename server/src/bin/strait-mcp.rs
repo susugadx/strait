@@ -10,7 +10,6 @@ use tokio::{
 };
 
 const PROTOCOL_VERSION: &str = "2025-11-25";
-const TOOL_NAME: &str = "read_work";
 const MAX_FRAME_BYTES: u64 = 16 * 1024;
 const MIN_TOOL_INTERVAL: Duration = Duration::from_millis(50);
 
@@ -73,6 +72,25 @@ struct ReadWorkArgs<'a> {
     scope: &'a RawValue,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SaveDraftArgs<'a> {
+    #[serde(borrow)]
+    scope: &'a RawValue,
+    #[serde(borrow)]
+    request_id: &'a RawValue,
+    #[serde(borrow)]
+    target: &'a RawValue,
+    #[serde(borrow)]
+    draft: &'a RawValue,
+}
+
+#[derive(Clone, Copy)]
+enum Tool {
+    ReadWork,
+    SaveDraft,
+}
+
 #[derive(PartialEq)]
 enum Phase {
     Start,
@@ -83,6 +101,7 @@ enum Phase {
 struct Session {
     phase: Phase,
     next_tool_call: Instant,
+    tools: &'static [Tool],
 }
 
 #[derive(Serialize)]
@@ -163,7 +182,7 @@ impl Session {
             "tools/list" | "tools/call" if self.phase != Phase::Ready => {
                 return rpc_error(Some(id), -32002, "Server not initialized");
             }
-            "tools/list" if metadata_only(message.params) => tool_list(),
+            "tools/list" if metadata_only(message.params) => tool_list(self.tools),
             "tools/list" => return invalid_params(),
             "tools/call" => {
                 sleep_until(self.next_tool_call).await;
@@ -171,16 +190,16 @@ impl Session {
                 let Some(call) = message.params.and_then(decode_object::<ToolCall<'_>>) else {
                     return invalid_params();
                 };
-                if call.name != TOOL_NAME {
+                let Some(tool) = self.tools.iter().find(|tool| tool.name() == call.name) else {
                     return rpc_error(Some(id), -32602, "Unknown tool");
-                }
+                };
                 if call
                     .arguments
                     .is_some_and(|raw| !raw.get().starts_with('{'))
                 {
                     return invalid_params();
                 }
-                read_work(call.arguments).await
+                tool.call(call.arguments).await
             }
             _ => return rpc_error(Some(id), -32601, "Method not found"),
         };
@@ -213,60 +232,193 @@ fn rpc_error<'a>(id: Option<&'a RawValue>, code: i32, message: &str) -> Answer<'
     }
 }
 
-fn tool_list() -> Value {
+fn tool_list(tools: &[Tool]) -> Value {
     let id = json!({
         "type": "string",
         "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
         "not": {"const": "00000000-0000-0000-0000-000000000000"}
     });
+    let scope = json!({
+        "type": "object",
+        "properties": {
+            "business_id": id,
+            "purpose": {"type":"string", "enum": ["sales", "acquisition", "client_operations"]},
+            "work_id": id
+        },
+        "required": ["business_id", "purpose", "work_id"],
+        "additionalProperties": false
+    });
+    let tools: Vec<Value> = tools.iter().map(|tool| tool.info(&scope, &id)).collect();
+    json!({"tools": tools})
+}
+
+fn required_object<const N: usize>(fields: [(&str, Value); N]) -> Value {
+    let required = fields.each_ref().map(|(name, _)| *name);
+    let properties: Map<String, Value> = fields
+        .into_iter()
+        .map(|(name, schema)| (name.to_owned(), schema))
+        .collect();
     json!({
-        "tools": [{
-            "name": TOOL_NAME,
-            "description": "ローカルで選択し、閲覧を許可された営業・自社集客・顧客運用の仕事の根拠と下書きを読む。",
-            "annotations": {"readOnlyHint": true, "openWorldHint": false},
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "scope": {
-                        "type": "object",
-                        "properties": {
-                            "business_id": id,
-                            "purpose": {"type":"string", "enum": ["sales", "acquisition", "client_operations"]},
-                            "work_id": id
-                        },
-                        "required": ["business_id", "purpose", "work_id"],
-                        "additionalProperties": false
-                    }
-                },
-                "required": ["scope"],
-                "additionalProperties": false
-            }
-        }]
+        "type": "object",
+        "properties": properties,
+        "required": &required[..],
+        "additionalProperties": false
     })
 }
 
-async fn read_work(arguments: Option<&RawValue>) -> Value {
-    // 起動設定が欠けていても、ツール引数の形式エラーを先に返す。
-    let args = arguments
-        .and_then(decode_object::<ReadWorkArgs<'_>>)
-        .filter(|args| decode_object::<WorkScope>(args.scope).is_some());
-    let response = match args {
-        Some(args) => {
-            // 生の scope を渡し、重複キーを失わず共通契約で検査する。
-            let input = format!(
-                r#"{{"operation":"read_work","scope":{}}}"#,
-                args.scope.get()
-            );
-            strait_server::execute_work(Entry::Mcp, input.as_bytes()).await
-        }
-        None => json!(Response::Error {
-            code: ErrorCode::InvalidInput,
-        }),
+fn save_draft_schema(scope: &Value, id: &Value) -> Value {
+    let revision = json!({"type": "integer", "minimum": 1, "maximum": i32::MAX});
+    let version_ref = |name| required_object([(name, id.clone()), ("revision", revision.clone())]);
+    let source_ref = version_ref("source_id");
+    let sources = |minimum| {
+        json!({
+            "type": "array", "items": source_ref, "minItems": minimum, "uniqueItems": true
+        })
     };
-    json!({
-        "isError": response["status"] == "error",
-        "content": [{"type": "text", "text": response.to_string()}]
-    })
+    // 共通契約の Text と同じ空白文字だけの本文と NUL を拒否する。
+    let text = json!({
+        "type": "string",
+        "pattern": r"[^\u0009-\u000D\u0020\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]",
+        "not": {"pattern": r"\u0000"}
+    });
+    let sale = required_object([
+        ("candidate_id", id.clone()),
+        ("proposal", text.clone()),
+        ("outreach", text.clone()),
+        ("source_versions", sources(0)),
+        (
+            "outcome_versions",
+            json!({
+                "type": "array", "maxItems": 0,
+                "description": "このローカルの営業保存では観測版の引用が許可されていないため、空配列を指定する。"
+            }),
+        ),
+    ]);
+    let article = required_object([
+        ("kind", json!({"const": "article"})),
+        ("theme", text.clone()),
+        ("rationale", text.clone()),
+        ("demand_hypothesis", text.clone()),
+        ("headline", text.clone()),
+        ("body", text.clone()),
+        ("metric", text.clone()),
+        ("source_versions", sources(1)),
+    ]);
+    let derived_copy = required_object([
+        ("kind", json!({"enum": ["social", "site"]})),
+        ("body", text.clone()),
+        ("metric", text.clone()),
+        ("article", version_ref("artifact_id")),
+        ("source_versions", sources(1)),
+    ]);
+    let report = required_object([
+        ("body", text.clone()),
+        ("uncertainties", text.clone()),
+        ("next_steps", text),
+        ("before", source_ref.clone()),
+        ("after", source_ref),
+    ]);
+    let target = json!({
+        "type": "object",
+        "oneOf": [
+            required_object([("mode", json!({"const": "create"}))]),
+            required_object([
+                ("mode", json!({"const": "revise"})),
+                ("artifact_id", id.clone()),
+                ("revision", revision),
+            ])
+        ]
+    });
+    let for_purpose = |purpose, draft| {
+        json!({
+            "properties": {
+                "scope": {"properties": {"purpose": {"const": purpose}}},
+                "draft": draft
+            }
+        })
+    };
+    let mut schema = required_object([
+        ("scope", scope.clone()),
+        ("request_id", id.clone()),
+        ("target", target),
+        ("draft", json!({"type": "object"})),
+    ]);
+    schema["oneOf"] = json!([
+        for_purpose("sales", sale),
+        for_purpose("acquisition", json!({"oneOf": [article, derived_copy]})),
+        for_purpose("client_operations", report),
+    ]);
+    schema
+}
+
+impl Tool {
+    fn name(self) -> &'static str {
+        match self {
+            Self::ReadWork => "read_work",
+            Self::SaveDraft => "save_draft",
+        }
+    }
+
+    fn info(self, scope: &Value, id: &Value) -> Value {
+        let (description, read_only, input_schema) = match self {
+            Self::ReadWork => (
+                "ローカルで選択し、閲覧を許可された営業・自社集客・顧客運用の仕事の根拠と下書きを読む。",
+                true,
+                required_object([("scope", scope.clone())]),
+            ),
+            Self::SaveDraft => (
+                "明示的に許可された仕事の下書きを作成・改訂する。保存した成果物 ID と版を返す。",
+                false,
+                save_draft_schema(scope, id),
+            ),
+        };
+        json!({
+            "name": self.name(),
+            "description": description,
+            "annotations": {"readOnlyHint": read_only, "openWorldHint": false},
+            "inputSchema": input_schema
+        })
+    }
+
+    fn input(self, arguments: &RawValue) -> Option<String> {
+        // 生の引数を保持し、業務契約の検査で重複キーを検出できるようにする。
+        match self {
+            Self::ReadWork => {
+                let args = decode_object::<ReadWorkArgs<'_>>(arguments)?;
+                decode_object::<WorkScope>(args.scope)?;
+                Some(format!(
+                    r#"{{"operation":"{}","scope":{}}}"#,
+                    self.name(),
+                    args.scope.get()
+                ))
+            }
+            Self::SaveDraft => {
+                let args = decode_object::<SaveDraftArgs<'_>>(arguments)?;
+                decode_object::<WorkScope>(args.scope)?;
+                Some(format!(
+                    r#"{{"operation":"{}","scope":{},"request_id":{},"target":{},"draft":{}}}"#,
+                    self.name(),
+                    args.scope.get(),
+                    args.request_id.get(),
+                    args.target.get(),
+                    args.draft.get()
+                ))
+            }
+        }
+    }
+
+    async fn call(self, arguments: Option<&RawValue>) -> Value {
+        let response = match arguments.and_then(|args| self.input(args)) {
+            Some(input) => strait_server::execute_work(Entry::Mcp, input.as_bytes()).await,
+            None => json!(Response::Error {
+                code: ErrorCode::InvalidInput,
+            }),
+        };
+        json!({
+            "isError": response["status"] == "error",
+            "content": [{"type": "text", "text": response.to_string()}]
+        })
+    }
 }
 
 async fn run() -> io::Result<()> {
@@ -275,6 +427,11 @@ async fn run() -> io::Result<()> {
     let mut session = Session {
         phase: Phase::Start,
         next_tool_call: Instant::now(),
+        tools: if strait_server::mcp_save_enabled() {
+            &[Tool::ReadWork, Tool::SaveDraft]
+        } else {
+            &[Tool::ReadWork]
+        },
     };
     let mut frame = Vec::new();
     loop {

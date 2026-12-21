@@ -82,7 +82,7 @@ pub(super) async fn execute(ctx: &Context, input: &[u8]) -> Result<Value, ErrorC
     let review = utc(data.review_at)?;
     let mut client = connect().await?;
     let tx = client.transaction().await.map_err(|_| Unavailable)?;
-    if !authorized(&tx, ctx.session, ctx.scope, Operation::ReadWork).await? {
+    if !authorized(&tx, ctx, ctx.scope, Operation::ReadWork).await? {
         tx.commit().await.map_err(|_| Unavailable)?;
         return Err(Denied);
     }

@@ -12,7 +12,7 @@ use strait_contract::{
     ErrorCode::{self, Conflict, Denied, InvalidInput, Unavailable},
     Id, Purpose, Request, Revision, SourceRef, WorkScope, acquisition, report,
 };
-use strait_policy::{Entry, Operation};
+use strait_policy::Operation;
 
 use snapshot::Snapshot;
 
@@ -89,7 +89,7 @@ fn parse(ctx: &Context, input: &[u8]) -> Result<Option<Edit>, ErrorCode> {
         }
         return Ok(None);
     }
-    if ctx.session.entry != Entry::Web {
+    if !ctx.may_save {
         return Err(Denied);
     }
     if !raw["scope"].is_object() || !raw["scope"]["purpose"].is_string() {
@@ -130,13 +130,13 @@ pub(super) async fn execute(ctx: &Context, input: &[u8]) -> Result<Value, ErrorC
     let scope = ctx.scope;
     for retry in [false, true] {
         let tx = client.transaction().await.map_err(|_| Unavailable)?;
-        if !authorized(&tx, ctx.session, scope, Operation::ReadWork).await? {
+        if !authorized(&tx, ctx, scope, Operation::ReadWork).await? {
             tx.commit().await.map_err(|_| Unavailable)?;
             return Err(Denied);
         }
         let snapshot = Snapshot::load(&tx, scope, edit.as_ref().map(|e| uuid(e.id))).await?;
         let result = if let Some(edit) = &edit {
-            if !authorized(&tx, ctx.session, scope, Operation::SaveDraft).await? {
+            if !authorized(&tx, ctx, scope, Operation::SaveDraft).await? {
                 tx.commit().await.map_err(|_| Unavailable)?;
                 return Err(Denied);
             }

@@ -1,10 +1,11 @@
 //! 認証済みの事業と仕事に限って、閲覧・保存と再送の受付を共有する。
+use crate::local::Context;
 use std::num::NonZeroU128;
 use strait_contract::{
     ErrorCode::{self, Denied, Unavailable},
     Id, Purpose, Revision, SourceRef, WorkScope,
 };
-use strait_policy::{self as policy, Entry, Grant, Operation, Session};
+use strait_policy::{self as policy, Entry, Grant, Operation};
 use tokio_postgres::{Transaction, error::SqlState};
 use uuid::Uuid;
 
@@ -23,10 +24,14 @@ pub(super) fn uuid(id: Id) -> Uuid {
 
 pub(super) async fn authorized(
     tx: &Transaction<'_>,
-    session: Session,
+    ctx: &Context,
     scope: WorkScope,
     operation: Operation,
 ) -> Result<bool, ErrorCode> {
+    let session = ctx.session;
+    if scope != ctx.scope || (operation == Operation::SaveDraft && !ctx.may_save) {
+        return Ok(false);
+    }
     let entry = match session.entry {
         Entry::Web => "web",
         Entry::Mcp => "mcp",
@@ -42,12 +47,20 @@ pub(super) async fn authorized(
     let work = uuid(scope.work_id);
     let actor = Uuid::from_u128(session.actor_id.get());
     let business = Uuid::from_u128(session.selected_business_id.get());
-    let allowed: bool = tx
-        .query_one(
+    let row = if let Some(issuance) = ctx.issuance {
+        tx.query_one(
+            "SELECT strait_lab.begin_mcp($1,$2,$3,$4,$5,$6)",
+            &[&issuance, &actor, &business, &name, &work, &action],
+        )
+        .await
+    } else {
+        tx.query_one(
             "SELECT strait.begin_access($1,$2,$6,$3,$4,$5)",
             &[&actor, &business, &work, &entry, &action, &name],
         )
         .await
+    };
+    let allowed: bool = row
         .and_then(|row| row.try_get(0))
         .map_err(|_| Unavailable)?;
     let requested = policy::WorkScope {
@@ -64,7 +77,12 @@ pub(super) async fn authorized(
         },
         operation,
     });
-    Ok(policy::authorize(session, requested, operation, grant).is_ok())
+    let check = if ctx.issuance.is_some() {
+        policy::authorize_issued_mcp
+    } else {
+        policy::authorize
+    };
+    Ok(check(session, requested, operation, grant).is_ok())
 }
 
 pub(super) async fn key_used(tx: &Transaction<'_>, id: Id) -> Result<bool, ErrorCode> {

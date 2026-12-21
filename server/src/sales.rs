@@ -3,23 +3,24 @@ mod research;
 mod snapshot;
 
 use crate::access::{Write, authorized, key_used, uuid};
+use crate::local::Context;
 use strait_contract::{
     ErrorCode::{self, Conflict, Denied, Unavailable},
     Purpose, Reply, Request, Response,
 };
-use strait_policy::{Entry, Operation, Session};
+use strait_policy::{Entry, Operation};
 use tokio_postgres::{Client, IsolationLevel};
 
 use snapshot::Snapshot;
 
 pub async fn execute(
     client: &mut Client,
-    session: Session,
+    ctx: &Context,
     request: &Request,
 ) -> Result<Response, ErrorCode> {
     let scope = request.scope();
     if scope.purpose != Purpose::Sales
-        || (matches!(request, Request::RequestResearch { .. }) && session.entry != Entry::Web)
+        || (matches!(request, Request::RequestResearch { .. }) && ctx.session.entry != Entry::Web)
     {
         return Err(Denied);
     }
@@ -34,7 +35,7 @@ pub async fn execute(
         tx.batch_execute("SET LOCAL TIME ZONE 'UTC'")
             .await
             .map_err(|_| Unavailable)?;
-        if !authorized(&tx, session, scope, Operation::ReadWork).await? {
+        if !authorized(&tx, ctx, scope, Operation::ReadWork).await? {
             tx.commit().await.map_err(|_| Unavailable)?;
             return Err(Denied);
         }
@@ -43,7 +44,7 @@ pub async fn execute(
             Request::SaveDraft { request_id, .. } => {
                 let snapshot = Snapshot::load(&tx, request).await?;
                 // 保存不可なら、再送や版競合の有無も返さない。
-                if !authorized(&tx, session, scope, Operation::SaveDraft).await? {
+                if !authorized(&tx, ctx, scope, Operation::SaveDraft).await? {
                     tx.commit().await.map_err(|_| Unavailable)?;
                     return Err(Denied);
                 }
@@ -60,7 +61,7 @@ pub async fn execute(
                 snapshot.prepare(request)?
             }
             Request::RequestResearch { request_id, .. } => {
-                if !authorized(&tx, session, scope, Operation::RequestResearch).await? {
+                if !authorized(&tx, ctx, scope, Operation::RequestResearch).await? {
                     tx.commit().await.map_err(|_| Unavailable)?;
                     return Err(Denied);
                 }
