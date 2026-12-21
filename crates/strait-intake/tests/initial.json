@@ -1,0 +1,23 @@
+{
+  "scope": {
+    "business_id": "10000000-0000-0000-0000-000000000001",
+    "purpose": "client_operations",
+    "work_id": "10000000-0000-0000-0000-000000000002"
+  },
+  "rows": [
+    {
+      "source_id": "10000000-0000-0000-0000-000000000003",
+      "revision": 1,
+      "acquired_at": "2026-12-08T10:00:00+09:00",
+      "unit": "円",
+      "observation": {"state":"measured","value":"12000","finality":"final"}
+    },
+    {
+      "source_id": "10000000-0000-0000-0000-000000000004",
+      "revision": 1,
+      "acquired_at": "2026-12-08T10:00:00+09:00",
+      "unit": "件",
+      "observation": {"state":"measured","value":"6","finality":"provisional"}
+    }
+  ]
+}
