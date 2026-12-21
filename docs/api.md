@@ -65,7 +65,7 @@
 | 会社名を入れずに追加調査を明示する | [要求](../crates/strait-contract/tests/fixtures/request_research.request.json) | [追加実行の ID](../crates/strait-contract/tests/fixtures/request_research.response.json) |
 | 別事業の応答候補を拒否する | 上記の読取要求 | [固定の拒否](../crates/strait-contract/tests/fixtures/denied.response.json) |
 
-リポジトリのルートで Rust と Cargo を使って実行する。例の往復、否定例、同じ要求の再送、新規の依頼を検証する。HTTP・MCP の接続、認可・保存・再開の通し試験は後続の受入で確認する。
+リポジトリのルートで Rust と Cargo を使って実行する。例の往復、否定例、同じ要求の再送、新規の依頼を検証する。実プロセスでの接続、認可・保存・再開は[営業の通し試験](sales.md)を参照する。
 
 ```text
 cargo fmt --manifest-path crates/strait-contract/Cargo.toml --check

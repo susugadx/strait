@@ -41,6 +41,8 @@ git check-ignore -v -- .env.local data/sample.csv secrets/example.key backups/te
 
 ## サーバーの検査
 
+[営業の保存・再開](docs/sales.md)に関係する変更では、候補の次に 0005 と sales.sql を実行する。実際の HTTP プロセスと新規の隔離 DB で同時再送、訂正、再起動と許可の撤回を確認する。通常の移行に架空例専用のログインや許可を入れない。
+
 データベースを変更したら、初回・認可・[ジョブ](docs/jobs.md#試験)・[候補と出典](docs/candidates.md#試験)の順に移行と SQL 試験を行う。続いて別接続での競合と再開を試す。再送や外部への依頼に関係する変更では、中断・同時実行・失効・結果不明時の動作も架空例で確認する。
 
 業務操作を変更するときは [Web と専用 MCP の共通契約](docs/api.md)と架空の JSON 例を照合する。対象のクレートとサーバーを [共通の手順](docs/setup.md#検査する) で検査する。
