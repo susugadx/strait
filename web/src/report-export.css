@@ -1,0 +1,45 @@
+.report-export {
+  grid-column: 1 / -1;
+  padding: clamp(15px, 2vw, 24px);
+  color: var(--muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.report-export fieldset { min-width: 0; margin-top: 18px; }
+.report-export legend, .export-preview h3 { color: var(--navy); font-size: 15px; font-weight: 750; }
+.export-line, .export-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.export-line { justify-content: space-between; }
+.export-actions { margin-top: 15px; }
+.report-export label { display: flex; align-items: center; gap: 10px; min-height: 42px; color: #324e70; font-weight: 650; cursor: pointer; }
+.report-export input[type="checkbox"] { flex: none; width: 18px; height: 18px; padding: 0; accent-color: var(--blue); }
+.export-cells { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 9px; }
+.export-cells label { padding: 13px; border: 1px solid var(--rule); border-radius: 10px; }
+.export-cells label:has(:checked) { border-color: #98b9f4; background: #f3f7fe; }
+.export-cells label:hover { border-color: var(--blue); }
+.export-cells b { display: block; margin-top: 2px; color: var(--navy); font-size: 19px; }
+.report-export > p:not(:empty) { margin-top: 10px; }
+
+.export-preview { margin-top: 20px; padding-top: 17px; border-top: 1px solid var(--rule); }
+.export-columns { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); align-items: start; gap: 20px; margin-block: 15px; }
+.export-columns canvas { width: 100%; height: auto; border: 1px solid var(--rule); }
+.export-columns li { padding-bottom: 12px; margin-bottom: 12px; border-bottom: 1px solid var(--rule); }
+.export-columns strong { color: var(--navy); font-size: 14px; }
+.export-columns b { color: var(--blue); font-size: 16px; }
+.export-columns p { margin-top: 4px; font-size: 12px; white-space: pre-wrap; }
+.export-columns .export-definition { color: #24384f; font-size: 13px; }
+.export-columns summary { padding-block: 6px; color: #23518d; font-size: 12px; font-weight: 650; cursor: pointer; }
+.export-columns summary:focus-visible { outline: 3px solid #3e77dd; outline-offset: 2px; }
+.export-preview .validation { margin-bottom: 9px; }
+
+@media (max-width: 1000px) {
+  .export-columns { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .export-cells { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 480px) {
+  .report-export .panel-heading { flex-wrap: wrap; gap: 7px; }
+  .export-cells label { align-items: start; gap: 6px; padding: 10px 7px; font-size: 12px; }
+  .export-cells b { font-size: 16px; }
+  .export-actions { gap: 7px; }
+}
