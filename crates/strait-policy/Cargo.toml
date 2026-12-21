@@ -1,0 +1,6 @@
+[package]
+name = "strait-policy"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Strait の仕事に対する操作ごとの共通認可"

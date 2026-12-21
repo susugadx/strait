@@ -43,7 +43,7 @@ git check-ignore -v -- .env.local data/sample.csv secrets/example.key backups/te
 
 業務操作を変更するときは [Web と専用 MCP の共通契約](docs/api.md)と架空の JSON 例を照合する。対象のクレートとサーバーを [共通の手順](docs/setup.md#検査する) で検査する。
 
-データベースを変更したら [初回スキーマの試験](docs/database.md)を実施する。試験ごとに準備した隔離環境を使い、実データがある DB では実行しない。
+データベースを変更したら [初回スキーマの試験](docs/database.md)と [仕事ごとの認可試験](docs/access.md) を移行順に実施する。試験ごとに準備した隔離クラスタを使い、実データがある DB では実行しない。利用者、事業、入口の切り替えと許諾の撤回を確認する。
 
 公開前に [依存と秘密情報の検査](docs/setup.md#公開前に確認する) を実行し、検出内容と第三者の利用条件を確認する。
 
