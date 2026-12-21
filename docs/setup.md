@@ -1,0 +1,50 @@
+# サーバーの起動と検査
+
+現段階では Laravel Rust の API プロセスを起動して `GET /health` を確認できます。ワーカーは別の起動コマンドからキューの未実装を通知します。Web 画面、認証、業務処理と永続化は開発課題で追跡しています。 [初版の受入 Issue #1](https://github.com/susugadx/strait/issues/1)
+
+## 必要な環境
+
+この手順は WSL 2 上の Ubuntu 24.04（x86_64、GCC 13、標準のビルド設定）で確認しました。Ubuntu のシェルで Git、rustup とビルドツール（`build-essential`）を使います。この構成では CMake を使用していません。異なるプラットフォームや設定では [AWS-LC のビルド要件](https://aws.github.io/aws-lc-rs/)も確認してください。
+
+初回は Rust と依存の取得にネット接続が必要です。Rust 1.99.0 と rustfmt は [`rust-toolchain.toml`](../rust-toolchain.toml) で指定し、Laravel Rust 0.4.0 と依存の組み合わせは [`server/Cargo.lock`](../server/Cargo.lock) で固定します。この段階は DB、Redis、Docker、`.env`、認証情報を用意せずに試せます。
+
+## ローカルで起動する
+
+リポジトリのルートで、API をループバックに起動します。コマンドに渡す `APP_URL` のホストを、クライアントがアクセスするホストとそろえます。
+
+```sh
+APP_URL=http://127.0.0.1:8000 cargo run --locked --manifest-path server/Cargo.toml --bin strait-api -- serve --host 127.0.0.1 --port 8000
+```
+
+同じ環境の別ターミナルから次を実行し、HTTP `200` と `Application up` を確認します。`/health` は通常のリクエスト処理の手前で API プロセスの起動状態を返します。DB、ワーカー、業務操作の動作確認は個別に行います。停止は起動側で `Ctrl+C` を押します。ポートが使用中なら `APP_URL`、`--port`、確認先の番号をそろえて変更します。
+
+```sh
+curl -i http://127.0.0.1:8000/health
+```
+
+ワーカーの起動入口は次のコマンドです。現段階では `the database queue is not implemented yet` を標準エラーへ出して終了コード `1` を返します。キュー、定期処理、再開は後続の対象です。 [Issue #5](https://github.com/susugadx/strait/issues/5)
+
+```sh
+cargo run --locked --manifest-path server/Cargo.toml --bin strait-worker
+```
+
+## 検査する
+
+リポジトリのルートで、CI と同じコマンドを実行します。テストでは `/health` の `200`、未登録パスの `404`、通常のリクエストで未信頼のホストを拒否する `400`、別プロセスで実行したワーカーの終了コードと標準エラーを確認します。
+
+```sh
+cargo fmt --manifest-path server/Cargo.toml --all --check
+cargo test --locked --manifest-path server/Cargo.toml
+```
+
+## 公開前に確認する
+
+Linux x86_64 のクリーンなチェックアウトで、リポジトリのルートから次を実行します。Bash、curl、tar、sha256sum と上記の Rust が必要です。
+
+```sh
+bash .github/check-publication.sh
+```
+
+CI でも同じ検査を実行します。スクリプトは Gitleaks と cargo-deny の配布物を取得して SHA-256 を照合します。作業ディレクトリ内の秘密情報の候補と、サーバーの依存元、既知の問題、[ライセンスの許可一覧](../.github/deny.toml)を確認します。依存パッケージと公開アドバイザリの取得には通信が必要です。
+
+警告や失敗の原因を調べ、公開できない内容をログや Issue に貼らないでください。過去のコミット、第三者の表示義務、公開する文章や画像は[公開範囲](../SECURITY.md)に沿って個別にも確認します。
