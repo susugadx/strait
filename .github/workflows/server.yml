@@ -24,6 +24,9 @@ jobs:
           package-manager-cache: false
       - name: Check secrets and Rust and Web dependencies
         run: bash .github/check-publication.sh
+      - name: Test daily analysis
+        working-directory: analysis
+        run: python3.12 -B -m unittest discover -s tests -v
       - name: Test database migrations
         shell: bash
         run: |
