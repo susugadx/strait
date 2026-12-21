@@ -90,12 +90,12 @@ const csvHeader = [
 const phaseLabel = { before: '前期', after: '後期' };
 const metricLabel = { events: 'イベント', receptions: '実受付' };
 
-function formulaCandidate(value: string) {
+export function formulaCandidate(value: string) {
   // 互換文字を比較用に正規化し、先頭の空白や不可視文字の後にある式の開始も確認する。
   return /^[\p{White_Space}\p{Cc}\p{Cf}]*(?:[=+\-@−\t\r\n])/u.test(value.normalize('NFKC'));
 }
 
-function csvLine(values: string[]) {
+export function csvLine(values: string[]) {
   return values.map(value => /[",\r\n]/.test(value) ? '"' + value.replaceAll('"', '""') + '"' : value).join(',');
 }
 

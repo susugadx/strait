@@ -1,0 +1,15 @@
+.unit-download {
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.unit-download-action {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 9px;
+}
+
+.unit-download-status:not(:empty) { margin-top: 4px; }

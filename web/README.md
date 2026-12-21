@@ -17,7 +17,7 @@ npm run build
 
 `dist` の配信には `index.html`、`assets/app.js`、`assets/app.css` を使います。Web を起動するサーバーは `/api/context`、`/api/work`、`/api/contact` と、集客・顧客運用の[施策の記録](../docs/action-desk.md)に使う `/api/action` を同一オリジンで提供します。業務操作の JSON は [Web と MCP の共通契約](../docs/api.md) を参照してください。
 
-[実受付1件当たりの費用](../docs/unit-cost.md)は、その版の資料に含まれる場合だけ表示します。金額、件数、出典、確定状況を確認してください。
+[実受付1件当たりの費用](../docs/unit-cost.md)は、その版の資料に含まれる場合だけ表示します。金額、件数、出典、確定状況を確認してください。比較データとは別に、単価の資料だけを取り出す[専用の CSV](../docs/unit-export.md)があります。
 
 [顧客報告の比較データ](../docs/report-export.md)は閲覧を再確認した上で、ブラウザーから CSV と PNG を端末に保存できます。社内比較用の架空例です。保存済みのファイルはタブを閉じても端末に残ります。
 

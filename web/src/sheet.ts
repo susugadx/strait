@@ -150,7 +150,8 @@ export function resolveSheet(work: SheetWork, selection: Selection, edit?: Edit)
     references = sameSources(edit.refs, work.latest.evidence) ? work.latest : selectMemos(work, edit.refs);
   }
   const available = selection === 'new' || (('artifact_id' in selection ? !!saved : true) && (!derived || !!article));
-  return { saved, kind, article, references, original, available };
+  // 版が見つからない選択を、新規作成で使う最新資料に置き換えない。
+  return { saved, kind, article, references: available ? references : undefined, original, available };
 }
 
 export const fields = {

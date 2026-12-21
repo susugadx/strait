@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { createInterface } from 'node:readline';
+import { unitDownloads } from './unit-download.mjs';
 
 const { chromium } = createRequire(import.meta.url)(process.env.STRAIT_PLAYWRIGHT ?? 'playwright-core');
 const input = createInterface({ input: process.stdin })[Symbol.asyncIterator]();
@@ -91,7 +92,7 @@ async function checkUnitCost(page, { result, cost, receptions }) {
 
 const browser = await chromium.launch({ executablePath: process.env.STRAIT_CHROMIUM });
 try {
-  const { origin, token, legacy, fields } = await checkpoint('open');
+  const { origin, token, legacy, fields, scope, before } = await checkpoint('open');
   const context = await browser.newContext({
     viewport: { width: 375, height: 812 }, serviceWorkers: 'block',
   });
@@ -99,6 +100,7 @@ try {
   const errors = [];
   let saves = 0;
   let contradictOnce = false;
+  let omitVersion = null;
   await context.route('**/*', async route => {
     const request = route.request();
     const url = new URL(request.url());
@@ -108,6 +110,19 @@ try {
       if (request.method() === 'POST' && url.pathname === '/api/work') {
         const { operation } = request.postDataJSON();
         if (operation === 'read_work') {
+          if (omitVersion) {
+            const response = await route.fetch({ maxRedirects: 0 });
+            try {
+              const body = await response.json();
+              const before = body.result.drafts.length;
+              body.result.drafts = body.result.drafts.filter(d => d.artifact_id !== omitVersion.artifact_id || d.revision !== omitVersion.revision);
+              assert.equal(body.result.drafts.length, before - 1);
+              await route.fulfill({ response, json: body });
+            } finally {
+              await response.dispose();
+            }
+            return;
+          }
           if (!contradictOnce) return route.continue();
           contradictOnce = false;
           // 本人の隔離 DB は変更せず、ブラウザーに届く応答だけで同じ前期の出典版を矛盾させる。
@@ -136,6 +151,7 @@ try {
     return route.abort();
   });
   const page = await context.newPage();
+  const csv = unitDownloads(page, { scope, before });
   page.setDefaultTimeout(7500);
   page.on('pageerror', error => errors.push(error.name));
   try {
@@ -152,6 +168,7 @@ try {
   await refresh(page);
   await page.getByTestId('new-draft').click();
   await checkUnitCost(page, provisional);
+  await csv.check(provisional);
 
   // 正常表示後の失敗でも直前の数値・明細を残さず、正常な再読込で回復できる。
   contradictOnce = true;
@@ -167,20 +184,53 @@ try {
   const final = await checkpoint('final');
   await refresh(page);
   await checkUnitCost(page, final);
+  await csv.check(final);
   for (const [name, value] of Object.entries(fields)) await page.locator(`#${name}`).fill(value);
   await page.getByTestId('save-draft').click();
   await page.getByText('下書きを保存しました · 第 1 版', { exact: true }).waitFor();
   await checkpoint('saved');
+  const version = { artifact_id: (await checkpoint('saved-meta')).saved, revision: 1 };
+  await csv.check(final, version);
+  await page.getByTestId('new-draft').click();
+  await csv.interrupt(final, () => savedDraft(page, version.artifact_id).click());
+  // 応答から選択中の版だけを除外する。最新資料と保存一覧は利用できる。
+  const stopped = page.getByTestId('export-stopped');
+  const unavailable = page.getByText('選んだ版を確認できません。保存済みの一覧から選び直してください。', { exact: true });
+  for (const [button, operation] of [['unit-download', '単価CSVの保存'], ['report-preview', '比較データの出力']]) {
+    omitVersion = version;
+    await page.getByTestId(button).click();
+    await unavailable.waitFor();
+    assert.ok((await stopped.innerText()).includes(operation + 'を中止しました'));
+    for (const id of ['unit-download', 'unit-cost', 'report-export', 'apply-latest']) {
+      assert.equal(await page.getByTestId(id).count(), 0);
+    }
+    csv.expectCount(3);
+    await savedDraft(page, legacy).click();
+    await checkLegacy(page);
+    assert.equal(await stopped.count(), 0);
+    omitVersion = null;
+    await refresh(page);
+    await savedDraft(page, version.artifact_id).click();
+    await checkUnitCost(page, final);
+  }
+  await checkpoint('saved-exported');
 
   const { saved, latest } = await checkpoint('corrected');
-  await refresh(page);
-  await savedDraft(page, saved).click();
+  await page.getByTestId('new-draft').click();
   await checkUnitCost(page, final);
+  await csv.checkChanged(latest, () => checkUnitCost(page, latest));
+  assert.match(await stopped.innerText(), /単価CSVの保存を中止しました/);
+  await savedDraft(page, saved).click();
+  assert.equal(await stopped.count(), 0);
+  await checkUnitCost(page, final);
+  await csv.check(final, version);
   await page.getByTestId('apply-latest').click();
   await checkUnitCost(page, latest);
+  await csv.check(latest);
   assert.equal(await page.locator('#body').inputValue(), fields.body);
   await page.getByRole('button', { name: '保存時の資料に戻す' }).click();
   await checkUnitCost(page, final);
+  await csv.check(final, version);
   await savedDraft(page, legacy).click();
   await checkLegacy(page);
   await page.getByTestId('new-draft').click();
@@ -190,11 +240,13 @@ try {
     const current = await checkpoint(stage);
     await refresh(page);
     await checkUnitCost(page, current);
+    await csv.check(current);
     await checkpoint(stage + '-checked');
   }
 
   await checkpoint('revoked');
-  await page.getByRole('button', { name: '最新を読み込む' }).click();
+  await csv.revoke();
+  assert.equal(await stopped.count(), 0);
   await page.getByRole('heading', { name: 'この仕事を開けません' }).waitFor();
   for (const id of ['unit-cost', 'evidence', 'saved-draft', 'comparison-table']) {
     assert.equal(await page.getByTestId(id).count(), 0);
@@ -204,6 +256,8 @@ try {
   assert.equal(saves, 1);
   assert.deepEqual(unexpected, []);
   assert.deepEqual(errors, []);
+  await context.close();
+  csv.expectCount(9);
 } finally {
   await browser.close();
   process.stdin.destroy();

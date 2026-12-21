@@ -27,22 +27,26 @@ def exercise(lab):
             draft = fixture("report/draft")
             fields = {name: draft[name] for name in ("body", "uncertainties", "next_steps")}
             fields["body"] = "確定した後期の費用と実受付件数を報告します。"
+            def detail(work, unit):
+                return {**unit, "after": work["sources"][1]["evidence"]["source"]}
+
             expect(browser, "open", {"origin": lab.url, "token": lab.token,
+                                     "scope": scope, "before": draft["before"],
                                      "legacy": legacy["artifact_id"], "fields": fields})
 
             expect(browser, "legacy-checked")
             cost = measured(12000)
             six, eight, five = measured(6, "provisional"), measured(8), measured(5)
             add_run(lab, scope, 2, 1, 1, cost=cost, receptions=six)
-            provisional = check_unit_cost(read_both(lab, client, read), 2, 1, 1,
-                                          cost, six, calculated(2000, "provisional"))
-            expect(browser, "provisional", provisional)
+            pending = read_both(lab, client, read)
+            provisional = check_unit_cost(pending, 2, 1, 1, cost, six, calculated(2000, "provisional"))
+            expect(browser, "provisional", detail(pending, provisional))
 
             expect(browser, "provisional-checked")
             add_run(lab, scope, 3, 1, 2, receptions=eight)
             current = read_both(lab, client, read)
             final = check_unit_cost(current, 3, 1, 2, cost, eight, calculated(1500))
-            expect(browser, "final", final)
+            expect(browser, "final", detail(current, final))
             expect(browser, "saved")
             legacy_again, saved = sorted(read_both(lab, client, read)["drafts"],
                                          key=lambda item: "unit_cost" in item)
@@ -51,26 +55,30 @@ def exercise(lab):
             assert all(saved["draft"][name] == text for name, text in fields.items())
             assert saved["cited_sources"] == [source["evidence"] for source in current["sources"]]
 
+            expect(browser, "saved-meta", {"saved": saved["artifact_id"]})
+            expect(browser, "saved-exported")
             add_run(lab, scope, 4, 1, 3, receptions=five)
             work = read_both(lab, client, read)
             corrected = check_unit_cost(work, 4, 1, 3, cost, five, calculated(2400))
             assert len(work["drafts"]) == 2 and saved in work["drafts"] and legacy in work["drafts"]
-            expect(browser, "corrected", {"saved": saved["artifact_id"], "latest": corrected})
+            expect(browser, "corrected", {"saved": saved["artifact_id"], "latest": detail(work, corrected)})
 
             expect(browser, "corrected-checked")
             new_cost = measured(13001)
             add_run(lab, scope, 5, 2, 3, cost=new_cost)
-            remainder = check_unit_cost(read_both(lab, client, read), 5, 2, 3,
+            work = read_both(lab, client, read)
+            remainder = check_unit_cost(work, 5, 2, 3,
                                         new_cost, five, calculated(2600, remainder=1))
-            expect(browser, "remainder", remainder)
+            expect(browser, "remainder", detail(work, remainder))
             expect(browser, "remainder-checked")
             for revision, reception, state in (
                 (6, measured(0), "zero_receptions"), (7, NOT_ACQUIRED, "not_acquired"),
             ):
                 add_run(lab, scope, revision, 2, revision - 2, receptions=reception)
-                unavailable = check_unit_cost(read_both(lab, client, read), revision, 2, revision - 2,
+                work = read_both(lab, client, read)
+                unavailable = check_unit_cost(work, revision, 2, revision - 2,
                                               new_cost, reception, {"state": state})
-                expect(browser, state, unavailable)
+                expect(browser, state, detail(work, unavailable))
                 expect(browser, f"{state}-checked")
 
             lab.sql("DELETE FROM strait.work_grants WHERE purpose='client_operations' AND entry IN ('web','mcp')")
@@ -83,6 +91,7 @@ def exercise(lab):
             if browser.poll() is None:
                 browser.kill()
 
+    print("PASS: 単価CSVの9出力と40列を照合。資料切替、表示後の訂正、許諾撤回では出力0件")
     print("PASS: 375 px の Web と専用 MCP で、旧形式・単価と出典の保存版・訂正・算出不可・許諾撤回を確認")
 
 

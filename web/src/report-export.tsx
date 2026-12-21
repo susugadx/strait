@@ -11,7 +11,8 @@ interface Props {
   work: SheetWork;
   saved: SheetVersion;
   frozen: boolean;
-  refresh: () => Promise<void>;
+  onCheck: () => void;
+  onMismatch: () => Promise<void>;
 }
 
 type Output = { format: 'csv' | 'png'; blob: Blob };
@@ -105,7 +106,7 @@ function Preview({ detail, busy, save }: { detail: ReportRows; busy: boolean; sa
   </div>;
 }
 
-export function ReportExport({ token, work, saved, frozen, refresh }: Props) {
+export function ReportExport({ token, work, saved, frozen, onCheck, onMismatch }: Props) {
   const [cells, setCells] = useState(reportCells);
   const [preview, setPreview] = useState<ReportRows>();
   const [busy, setBusy] = useState(false);
@@ -135,6 +136,7 @@ export function ReportExport({ token, work, saved, frozen, refresh }: Props) {
     if (frozen || unavailable || active.current) return;
     const expected = file ? preview : selectReportRows(work, selection);
     if (!expected) return;
+    onCheck();
     const request = new AbortController();
     active.current = request;
     setBusy(true);
@@ -148,7 +150,7 @@ export function ReportExport({ token, work, saved, frozen, refresh }: Props) {
     if (!checked || JSON.stringify(checked) !== JSON.stringify(expected)) {
       setPreview(undefined);
       setUnavailable(true);
-      await refresh();
+      await onMismatch();
       return;
     }
     if (!file) {
