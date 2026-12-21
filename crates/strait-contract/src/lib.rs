@@ -34,6 +34,7 @@ macro_rules! tagged_object {
     };
 }
 
+pub mod acquisition;
 mod request;
 mod response;
 mod value;
