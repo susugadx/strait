@@ -1,7 +1,7 @@
 use super::*;
 use crate::access::purpose;
 use serde::Serialize;
-use strait_contract::{Evidence, Text};
+use strait_contract::{Evidence, Text, Timestamp};
 use tokio_postgres::Transaction;
 use uuid::Uuid;
 
@@ -32,12 +32,27 @@ struct Saved {
     draft: Draft,
 }
 
+#[derive(Deserialize, Serialize)]
+struct Event {
+    action_id: Id,
+    artifact_id: Id,
+    revision: Revision,
+    disposition: String,
+    note: Text,
+    recorded_at: Timestamp,
+    implementation_id: Option<Id>,
+    performed_at: Option<Timestamp>,
+    review_at: Option<Timestamp>,
+}
+
 pub(super) struct Snapshot {
     purpose: Purpose,
     objective: Text,
     latest: Uuid,
     materials: Vec<Material>,
     saved: Vec<Saved>,
+    can_record_action: bool,
+    actions: Vec<Event>,
 }
 
 fn comparison(
@@ -130,7 +145,13 @@ impl Snapshot {
             latest: row.try_get("run_id").map_err(|_| Unavailable)?,
             materials,
             saved,
+            can_record_action: row.try_get("can_record_action").map_err(|_| Unavailable)?,
+            actions: serde_json::from_value(row.try_get("actions").map_err(|_| Unavailable)?)
+                .map_err(|_| Denied)?,
         };
+        for event in &result.actions {
+            result.check_version(event.artifact_id, event.revision)?;
+        }
         for item in &result.saved {
             result.check_parent(&item.draft)?;
             let cited = result
@@ -139,6 +160,18 @@ impl Snapshot {
             comparison(scope.purpose, &cited).map_err(|_| Denied)?;
         }
         Ok(result)
+    }
+
+    pub(super) fn check_version(
+        &self,
+        artifact_id: Id,
+        revision: Revision,
+    ) -> Result<(), ErrorCode> {
+        self.saved
+            .iter()
+            .any(|item| item.row.artifact_id == artifact_id && item.row.revision == revision)
+            .then_some(())
+            .ok_or(Denied)
     }
 
     fn check_parent(&self, draft: &Draft) -> Result<(), ErrorCode> {
@@ -185,7 +218,8 @@ impl Snapshot {
         }
         let mut result = json!({
             "operation":"read_work","scope":scope,"objective":self.objective,"sources":current,
-            "comparison":comparison(self.purpose,&current)?,"drafts":drafts
+            "comparison":comparison(self.purpose,&current)?,"drafts":drafts,
+            "can_record_action":self.can_record_action,"actions":self.actions
         });
         if self.purpose == Purpose::Acquisition {
             // 引用可能な旧版は今回の資料組だけから選ぶ。別の実行の履歴は混ぜない。

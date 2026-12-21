@@ -1,4 +1,4 @@
-"""営業例専用の隔離クラスタと HTTP 入口。リポジトリのルートから実行する。"""
+"""架空例専用の隔離クラスタと HTTP 入口。リポジトリのルートから実行する。"""
 import json
 import os
 from contextlib import contextmanager
@@ -79,6 +79,7 @@ class Lab:
                     before_sales(self)
             self.sql("", "-f", str(migration))
         self.sql("", "-f", "db/fixtures/contacts.sql")
+        self.sql("", "-f", "db/fixtures/actions.sql")
         self.sql("INSERT INTO strait_lab.record_grants SELECT grant_id FROM strait.work_grants "
                  "WHERE actor_id=:'web' AND entry='web' AND operation='read_work';", "-v", "web=" + uid(26))
         self.ingest(packet())

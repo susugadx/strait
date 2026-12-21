@@ -110,6 +110,20 @@ fn parse(ctx: &Context, input: &[u8]) -> Result<Option<Edit>, ErrorCode> {
     }))
 }
 
+// 施策にも、原稿の読取と同じ出典・派生元・保存版の検査を適用する。
+pub(super) async fn check_action_target(
+    tx: &tokio_postgres::Transaction<'_>,
+    scope: WorkScope,
+    artifact_id: Id,
+    revision: Revision,
+) -> Result<(), ErrorCode> {
+    let snapshot = Snapshot::load(tx, scope, None).await?;
+    snapshot.check_version(artifact_id, revision)?;
+    // 旧版だけが正常でも、現在の資料の比較を含む仕事全体を開けなければ確定しない。
+    snapshot.read(scope)?;
+    Ok(())
+}
+
 pub(super) async fn execute(ctx: &Context, input: &[u8]) -> Result<Value, ErrorCode> {
     let edit = parse(ctx, input)?;
     let mut client = connect().await?;

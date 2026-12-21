@@ -138,6 +138,22 @@ def first_draft(lab):
         print("PASS: 初稿前に訂正した相談メモを旧版だけ・新旧両順で選んで保存")
 
 
+def add_observation(lab, scope, first):
+    # 観測引用を含む既存履歴を模擬する。この入口の保存操作は実施記録を作らない。
+    lab.sql("""
+        SET search_path=pg_catalog,strait,pg_temp;
+        INSERT INTO decisions (business_id,purpose,work_id,decision_id,artifact_id,artifact_revision,disposition,reason)
+        VALUES (:'b',:'purpose',:'w',:'id',:'a',1,'accepted','架空例');
+        INSERT INTO implementations VALUES (:'b',:'purpose',:'w',:'id',:'id',now(),'架空の旧記録');
+        INSERT INTO outcomes (business_id,purpose,work_id,outcome_id,implementation_id,kind,metric,unit,
+                              observation_status,period_start,period_end,time_zone)
+        VALUES (:'b',:'purpose',:'w',:'id',:'id','other','受付','件','missing',
+                '2026-12-01T00:00:00Z','2026-12-08T00:00:00Z','+00:00');
+        INSERT INTO artifact_outcomes VALUES (:'b',:'purpose',:'w',:'a',1,:'id',1);
+    """, "-v", "purpose=" + scope["purpose"], "-v", "b=" + scope["business_id"], "-v", "w=" + scope["work_id"],
+            "-v", "id=" + uid(560), "-v", "a=" + first["artifact_id"])
+
+
 def history_checks(lab):
     scope = configure(lab, "acquisition")
     read = {"operation": "read_work", "scope": scope}
@@ -156,19 +172,7 @@ def history_checks(lab):
         assert saved["cited_content"][0] != saved["cited_content"][1]
         assert result(lab.post("work", both)) == result(combined)
 
-        # 観測引用を含む既存履歴を模擬する。この入口の保存操作は実施記録を作らない。
-        lab.sql("""
-            SET search_path=pg_catalog,strait,pg_temp;
-            INSERT INTO decisions (business_id,purpose,work_id,decision_id,artifact_id,artifact_revision,disposition,reason)
-            VALUES (:'b','acquisition',:'w',:'id',:'a',1,'accepted','架空例');
-            INSERT INTO implementations VALUES (:'b','acquisition',:'w',:'id',:'id',now(),'架空の旧記録');
-            INSERT INTO outcomes (business_id,purpose,work_id,outcome_id,implementation_id,kind,metric,unit,
-                                  observation_status,period_start,period_end,time_zone)
-            VALUES (:'b','acquisition',:'w',:'id',:'id','other','受付','件','missing',
-                    '2026-12-01T00:00:00Z','2026-12-08T00:00:00Z','+00:00');
-            INSERT INTO artifact_outcomes VALUES (:'b','acquisition',:'w',:'a',1,:'id',1);
-        """, "-v", "b=" + scope["business_id"], "-v", "w=" + scope["work_id"],
-                "-v", "id=" + uid(560), "-v", "a=" + first["artifact_id"])
+        add_observation(lab, scope, first)
         assert lab.post("work", read) == lab.post("work", request) == DENIED
         print("PASS: 訂正前後のメモを指定順に引用・未対応の観測引用は読取と再送を拒否")
 

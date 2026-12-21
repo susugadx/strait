@@ -1,6 +1,6 @@
 # サーバーの起動と検査
 
-Laravel Rust の API プロセスで `GET /health` を確認できます。ワーカーは別の起動コマンドからキューの未実装を通知します。隔離 DB を使う [営業](sales.md)と[自社集客・顧客運用](folio.md)の HTTP 試験には専用の起動手順があります。実認証や外部接続の受入は [Issue #1](https://github.com/susugadx/strait/issues/1) で追跡しています。
+Laravel Rust の API プロセスで `GET /health` を確認できます。ワーカーは別の起動コマンドからキューの未実装を通知します。隔離 DB を使う [営業](sales.md)と[自社集客・顧客運用](folio.md)の HTTP 試験には専用の起動手順があります。保存した原稿や報告への[施策の追記](actions.md)は、閲覧に加えて[専用の許可](action-store.md)を設定した架空例で確認します。旧版の架空例で集客・報告を再開する前に、[隔離 DB の更新](action-store.md#隔離-db-の更新)が必要です。実認証や外部接続の受入は [Issue #1](https://github.com/susugadx/strait/issues/1) で追跡しています。
 
 ## 必要な環境
 
