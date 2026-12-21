@@ -1,0 +1,19 @@
+{
+  "subject_id": "00000000-0000-4000-8000-000000000301",
+  "period": {
+    "start_at": "2026-12-08T00:00:00+09:00",
+    "end_at": "2026-12-15T00:00:00+09:00",
+    "time_zone": "+09:00"
+  },
+  "event_definition": "問い合わせフォームの送信完了イベント数",
+  "reception_definition": "受付台帳に登録した問い合わせ件数",
+  "unit": "件",
+  "events": {
+    "state": "measured",
+    "value": "10"
+  },
+  "receptions": {
+    "state": "measured",
+    "value": "5"
+  }
+}
