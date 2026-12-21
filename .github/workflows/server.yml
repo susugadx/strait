@@ -73,6 +73,7 @@ jobs:
           python3 -B tests/local/folio.py server/target/debug
           python3 -B tests/local/action_store.py server/target/debug
           python3 -B tests/local/actions.py server/target/debug
+          python3 -B tests/local/recovery.py server/target/debug
           python3 -B tests/mcp/sales.py server/target/debug
           python3 -B tests/mcp/publications.py server/target/debug
       - name: Test and build the web workspaces
