@@ -13,7 +13,7 @@ export function displayId(id: string, ids: string[]) {
   return ids.some((other) => other !== id && other.endsWith(suffix)) ? id : suffix;
 }
 
-export function draftLabel(version: Version, drafts: SavedDraft[]) {
+export function draftLabel(version: Version, drafts: Version[]) {
   return '原稿 ' + displayId(version.artifact_id, drafts.map((draft) => draft.artifact_id));
 }
 
@@ -21,7 +21,7 @@ export function sameVersion(left: Version, right: Version) {
   return left.artifact_id === right.artifact_id && left.revision === right.revision;
 }
 
-export function isLatest(version: Version, drafts: SavedDraft[]) {
+export function isLatest(version: Version, drafts: Version[]) {
   return !drafts.some((draft) => draft.artifact_id === version.artifact_id && draft.revision > version.revision);
 }
 

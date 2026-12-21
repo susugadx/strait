@@ -1,6 +1,13 @@
-export interface Scope {
+export type Purpose = 'sales' | 'acquisition' | 'client_operations';
+
+const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+export function isId(value: unknown): value is string {
+  return typeof value === 'string' && uuid.test(value) && value !== '00000000-0000-0000-0000-000000000000';
+}
+
+export interface Scope<P extends Purpose = 'sales'> {
   business_id: string;
-  purpose: 'sales';
+  purpose: P;
   work_id: string;
 }
 
@@ -67,12 +74,12 @@ export interface Work {
   drafts: SavedDraft[];
 }
 
-export interface SaveDraft {
+export interface SaveDraft<P extends Purpose = 'sales', Content = DraftContent> {
   operation: 'save_draft';
-  scope: Scope;
+  scope: Scope<P>;
   request_id: string;
   target: { mode: 'create' } | { mode: 'revise'; artifact_id: string; revision: number };
-  draft: DraftContent;
+  draft: Content;
 }
 
 export interface Version {

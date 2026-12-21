@@ -84,12 +84,13 @@ export function DraftEditor({ candidate, saved, work, contacts, values, change, 
   </div>;
 }
 
-function EvidenceList({ items }: { items: Evidence[] }) {
+export function EvidenceList({ items, notes, periods }: { items: Evidence[]; notes?: string[]; periods?: string[] }) {
   return items.length ? <ul className="evidence-list">
-    {items.map(({ source, locator, acquired_at, published_at, period, usage_terms }) =>
+    {items.map(({ source, locator, acquired_at, published_at, period, usage_terms }, index) =>
       <li key={`${source.source_id}/${source.revision}`} data-testid="evidence"
         data-source-id={source.source_id} data-revision={source.revision}>
-        <div className="evidence-top"><span className="evidence-locator">{locator}</span><span className="pill">第 {source.revision} 版</span></div>
+        <div className="evidence-top"><span className="evidence-locator">{periods?.[index]}{locator}</span><span className="pill">第 {source.revision} 版</span></div>
+        {notes && <p className="sheet-note">{notes[index]}</p>}
         <div className="evidence-meta">出典 ID {source.source_id}</div>
         <div className="evidence-meta">取得 <time dateTime={acquired_at}>{acquired_at.replace('T', ' ')}</time> · {usage_terms}</div>
         {published_at && <div className="evidence-meta">公開 <time dateTime={published_at}>{published_at.replace('T', ' ')}</time></div>}

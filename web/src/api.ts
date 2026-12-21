@@ -1,4 +1,7 @@
 import type { ContactEvent, RecordContact, SaveDraft, Scope, Version, Work } from './contract.ts';
+import { isId } from './contract.ts';
+import type { SheetPurpose, SheetSave, SheetWork } from './sheet.ts';
+import { parseSheet } from './read-sheet.ts';
 
 const tokenKey = 'strait.web.bearer';
 const tokenPattern = /^[0-9a-fA-F]{64}$/;
@@ -83,18 +86,17 @@ async function post(token: string, path: '/api/context' | '/api/work' | '/api/co
   return body;
 }
 
-const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
-function isId(value: unknown): value is string {
-  return typeof value === 'string' && uuid.test(value) && value !== '00000000-0000-0000-0000-000000000000';
-}
+type DeskScope = Scope | Scope<SheetPurpose>;
 
-function isScope(value: unknown): value is Scope {
+function isScope(value: unknown): value is DeskScope {
   const scope = asRecord(value);
-  return scope?.purpose === 'sales' && isId(scope.business_id) && isId(scope.work_id);
+  return (scope?.purpose === 'sales' || scope?.purpose === 'acquisition' || scope?.purpose === 'client_operations')
+    && isId(scope.business_id) && isId(scope.work_id);
 }
 
-function matchesScope(value: unknown, scope: Scope): boolean {
-  return isScope(value) && value.business_id === scope.business_id && value.work_id === scope.work_id;
+function matchesScope(value: unknown, scope: DeskScope): boolean {
+  return isScope(value) && value.purpose === scope.purpose
+    && value.business_id === scope.business_id && value.work_id === scope.work_id;
 }
 
 async function resultOf(token: string, path: '/api/work' | '/api/contact', request: object, signal?: AbortSignal) {
@@ -102,24 +104,28 @@ async function resultOf(token: string, path: '/api/work' | '/api/contact', reque
   return body.status === 'ok' ? asRecord(body.result) : unavailable();
 }
 
-export async function readScope(token: string, signal?: AbortSignal): Promise<Scope> {
+export async function readScope(token: string, signal?: AbortSignal): Promise<DeskScope> {
   const body = await post(token, '/api/context', {}, signal);
   if (!isScope(body.scope)) return unavailable();
-  return body.scope;
+  const { business_id, work_id, purpose } = body.scope;
+  return { business_id, work_id, purpose };
 }
 
-export async function readWork(token: string, scope: Scope, signal?: AbortSignal): Promise<Work> {
+export function readWork(token: string, scope: Scope, signal?: AbortSignal): Promise<Work>;
+export function readWork(token: string, scope: Scope<SheetPurpose>, signal?: AbortSignal): Promise<SheetWork>;
+export async function readWork(token: string, scope: DeskScope, signal?: AbortSignal): Promise<Work | SheetWork> {
   const result = await resultOf(token, '/api/work', { operation: 'read_work', scope }, signal);
   if (result?.operation !== 'read_work' || !matchesScope(result.scope, scope)) {
     return unavailable();
   }
+  if (scope.purpose !== 'sales') return parseSheet(scope, result) ?? unavailable();
   if (!Array.isArray(result.candidates) || !Array.isArray(result.drafts) || !Array.isArray(result.metrics)) {
     return unavailable();
   }
   return result as unknown as Work;
 }
 
-export async function saveDraft(token: string, request: SaveDraft): Promise<Version> {
+export async function saveDraft(token: string, request: SaveDraft | SheetSave): Promise<Version> {
   const result = await resultOf(token, '/api/work', request);
   if (result?.operation !== 'save_draft' || !matchesScope(result.scope, request.scope)
     || result.request_id !== request.request_id || !isId(result.artifact_id)) {

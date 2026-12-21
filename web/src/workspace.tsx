@@ -1,13 +1,15 @@
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import type { ReactNode } from 'react';
-import { ApiError, recordContact, saveDraft } from './api.ts';
-import type { Change, ComparisonTarget, ContactEvent, Version, Work } from './contract.ts';
+import { useSubmission, type Connection } from './submission.tsx';
+import type { ComparisonTarget, ContactEvent, Version, Work } from './contract.ts';
 import { DraftEditor, type Editing } from './editor.tsx';
 import { comparisonCandidates, date, displayId, draftLabel, isLatest, periodLabel, sameVersion } from './model.ts';
 
 type Selection = { candidateId: string } | Version;
 
-export function Shell({ children, onNavigate }: {
+export function Shell({ children, onNavigate, title = '営業デスク', firstLink = '候補の比較' }: {
+  title?: string;
+  firstLink?: string;
   children: ReactNode;
   onNavigate?: (target: string) => void;
 }) {
@@ -17,14 +19,14 @@ export function Shell({ children, onNavigate }: {
     onNavigate?.(target);
   }
   return <div className="shell">
-    <aside className="rail" aria-label="営業デスク">
+    <aside className="rail" aria-label={title}>
       <div className="wordmark">
         <span className="strait-mark" aria-hidden="true"><i /><i /><i /></span>
-        <span>Strait<span className="wordmark-subtitle">営業デスク</span></span>
+        <span>Strait<span className="wordmark-subtitle">{title}</span></span>
       </div>
       {onNavigate && <nav className="rail-nav" aria-label="この画面の移動">
         <button type="button" aria-current={section === 'comparison' ? 'location' : undefined} onClick={() => navigate('comparison')}>
-          <span className="nav-icon compare-icon" aria-hidden="true" />候補の比較
+          <span className="nav-icon compare-icon" aria-hidden="true" />{firstLink}
         </button>
         <button type="button" aria-current={section === 'saved-drafts' ? 'location' : undefined} onClick={() => navigate('saved-drafts')}>
           <span className="nav-icon page-icon" aria-hidden="true" />保存済みの下書き
@@ -41,19 +43,14 @@ export function Shell({ children, onNavigate }: {
   </div>;
 }
 
-function goToSection(target: string) {
+export function goToSection(target: string) {
   const section = document.getElementById(target);
   section?.scrollIntoView({ block: 'start' });
   section?.focus({ preventScroll: true });
 }
 
-export function Workspace({ token, work, contacts, activity, reload }: {
-  token: string;
-  work: Work;
-  contacts: ContactEvent[];
-  activity: 'refreshing' | 'unavailable' | undefined;
-  reload: () => Promise<unknown>;
-}) {
+export function Workspace({ work, contacts, ...connection }: Connection & { work: Work; contacts: ContactEvent[] }) {
+  const { activity } = connection;
   const [overrides, setOverrides] = useState<Partial<ComparisonTarget>>({});
   const filter = { ...work.target, ...overrides };
   const [selection, setSelection] = useState<Selection | undefined>(() => {
@@ -63,11 +60,6 @@ export function Workspace({ token, work, contacts, activity, reload }: {
   });
   // 仕事と接続が変わると Workspace ごと破棄。未確定の本文は永続キャッシュに書かない。
   const [edits, setEdits] = useState<Record<string, Editing>>({});
-  const [busy, setBusy] = useState(false);
-  const [retry, setRetry] = useState<Change | null>(null);
-  const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
-  const inFlight = useRef(false);
-
   const candidates = comparisonCandidates(work.candidates, filter);
   // 絞り込みで隠れただけの候補は通常の編集欄に戻せる。訂正で外れた場合は
   // 利用者が入力した部分だけを取り出し、別の候補へ自動で引き継がない。
@@ -87,72 +79,22 @@ export function Workspace({ token, work, contacts, activity, reload }: {
   function editFields(fields: Editing) {
     setEdits(all => ({ ...all, [editorKey]: { ...all[editorKey], ...fields } }));
   }
-  const frozen = busy || retry !== null;
+  const { frozen, message, submit, refresh, clearNotice } = useSubmission(connection, version => {
+    editFields({ proposal: undefined, outreach: undefined });
+    setSelection(version);
+  }, () => editFields({ note: undefined, chosen: undefined }));
 
   function choose(next: Selection) {
     setSelection(next);
-    setNotice(null);
+    clearNotice();
     if (window.matchMedia('(max-width: 760px)').matches) goToSection('editor');
-  }
-
-  async function submit(change: Change) {
-    if (inFlight.current || activity) return;
-    inFlight.current = true;
-    setBusy(true);
-    setNotice(null);
-
-    try {
-      if (change.operation === 'save_draft') {
-        const version = await saveDraft(token, change);
-        editFields({ proposal: undefined, outreach: undefined });
-        setSelection(version);
-        setNotice({ text: `下書きを保存しました · 第 ${version.revision} 版`, error: false });
-      } else {
-        await recordContact(token, change);
-        editFields({ note: undefined, chosen: undefined });
-        setNotice({ text: '接触結果を記録しました', error: false });
-      }
-      setRetry(null);
-      await reload();
-      return;
-    } catch (error) {
-      if (error instanceof ApiError) {
-        if (error.code === 'denied') {
-          // 書込と閲覧は別の許可。再取得中と閲覧不可の場合は本文を見せない。
-          setRetry(null);
-          setNotice({ text: 'この操作は許可されていません。保存版と結果履歴を確認してください。', error: true });
-          await reload();
-          return;
-        }
-        if (error.code === 'too_large') {
-          setRetry(null);
-          setNotice({ text: '入力が長すぎます。内容を短くして保存してください。', error: true });
-          return;
-        }
-        if (error.code === 'invalid_input' || error.code === 'conflict') {
-          setRetry(null);
-          const text = error.code === 'conflict'
-            ? '仕事が更新されています。最新の情報を読み込んでから編集してください。'
-            : '入力を保存できませんでした。内容を確認してください。';
-          setNotice({ text, error: true });
-          return;
-        }
-      }
-      // 結果未確定の保存は、入力も request_id もそのまま再試行する。
-      setRetry(change);
-      setNotice({ text: '保存結果を確認できません。同じ内容で再試行できます。', error: true });
-      return;
-    } finally {
-      inFlight.current = false;
-      setBusy(false);
-    }
   }
 
   return <Shell onNavigate={activity ? undefined : goToSection}>
     {activity === 'refreshing' && <div className="state-panel" role="status">最新の情報を読み込んでいます…</div>}
     {activity === 'unavailable' && <div className="state-panel" role="alert">
       <h1>最新の情報を読み込めませんでした</h1>
-      <button className="button primary" onClick={() => void reload()}>もう一度読み込む</button>
+      <button className="button primary" onClick={() => void refresh()}>もう一度読み込む</button>
     </div>}
     <div hidden={!!activity}>
       <header className="hero">
@@ -165,7 +107,7 @@ export function Workspace({ token, work, contacts, activity, reload }: {
             比較期間 <span>{periodLabel(work.period)}</span>
           </div>
         </div>
-        <button type="button" className="button refresh" disabled={frozen} onClick={() => void reload()}>
+        <button type="button" id="refresh" className="button refresh" disabled={frozen} onClick={() => void refresh()}>
           <span aria-hidden="true">↻</span> 最新を読み込む
         </button>
       </header>
@@ -257,12 +199,7 @@ export function Workspace({ token, work, contacts, activity, reload }: {
               {saved ? `保存済み · 第 ${saved.revision} 版` : '新規'}
             </span>}
           </div>
-          {notice && <div className={notice.error ? 'notice error' : 'notice'} role={notice.error ? 'alert' : 'status'}>
-            {notice.text}
-            {retry && <button className="button secondary" type="button" disabled={busy} onClick={() => void submit(retry)}>
-              同じ内容で再試行
-            </button>}
-          </div>}
+          {message}
           {active ? <DraftEditor
             key={editorKey} values={edits[editorKey] ?? {}} change={editFields}
             candidate={active} saved={saved} work={work} contacts={contacts}

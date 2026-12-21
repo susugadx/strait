@@ -183,10 +183,21 @@ impl Snapshot {
                 "comparison":comparison(self.purpose,&sources)?
             }));
         }
-        Ok(
-            json!({"operation":"read_work","scope":scope,"objective":self.objective,"sources":current,
-            "comparison":comparison(self.purpose,&current)?,"drafts":drafts}),
-        )
+        let mut result = json!({
+            "operation":"read_work","scope":scope,"objective":self.objective,"sources":current,
+            "comparison":comparison(self.purpose,&current)?,"drafts":drafts
+        });
+        if self.purpose == Purpose::Acquisition {
+            // 引用可能な旧版は今回の資料組だけから選ぶ。別の実行の履歴は混ぜない。
+            let previous: Vec<_> = self
+                .materials
+                .iter()
+                .filter(|m| m.run_id == self.latest && !m.newest)
+                .filter(|m| comparison(self.purpose, &[m]).is_ok())
+                .collect();
+            result["previous_sources"] = json!(previous);
+        }
+        Ok(result)
     }
 
     pub(super) fn replay(&self, edit: &Edit) -> Result<Option<(Id, Revision)>, ErrorCode> {
