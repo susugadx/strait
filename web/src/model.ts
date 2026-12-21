@@ -74,7 +74,7 @@ export function date(timestamp: string) {
 // 共通契約で両端のオフセットは time_zone と一致する。端末時刻に換算しない。
 export function periodLabel({ start_at, end_at, time_zone }: Period) {
   const local = (stamp: string) => {
-    const clock = stamp.slice(11).replace(/(?:Z|[+-]\d\d:\d\d)$/, '').replace(/^(\d\d:\d\d):00$/, '$1');
+    const clock = stamp.slice(11).replace(/(?:[Zz]|[+-]\d\d:\d\d)$/, '').replace(/^(\d\d:\d\d):00$/, '$1');
     return `${date(stamp)} ${clock}`;
   };
   return `${local(start_at)} 〜 ${local(end_at)} 未満（UTC${time_zone}）`;

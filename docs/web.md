@@ -35,6 +35,8 @@ python3 -B tests/browser/demo.py server/target/debug
 
 自社集客で複数の版を比較するには「引用するメモを選ぶ」を開く。チェックを入れた順に原稿に引用する。最初に最新のメモが選ばれている。旧版だけにするには、旧版にチェックを入れてから最新版を外す。最低1件は残す。保存済みの引用一式にも戻せる。
 
+[実受付1件当たりの費用](unit-cost.md)がある顧客報告では、後期の比較の下に単価を表示する。「単価の出典・定義・利用条件」から、費用と実受付の両方の出典を確認できる。整数で割り切れないときは余りも表示する。実受付がゼロなら単価は算出不可で、未取得とは異なる。明細を持たない従来の資料ではこの欄は表示しない。
+
 ## 営業
 
 1. 地域と業種で候補を絞り、各社の確認日、根拠、未確認点を見比べる。これは取込済みの候補に対する絞り込み。
@@ -65,11 +67,14 @@ python3 -B tests/browser/sales.py server/target/debug
 python3 -B tests/browser/publications.py server/target/debug
 python3 -B tests/browser/actions.py server/target/debug
 python3 -B tests/browser/exports.py server/target/debug
+python3 -B tests/browser/unit_cost.py server/target/debug
 ```
 
 [試験](../tests/browser/sales.py)は隔離 DB を用意し、[ブラウザー操作](../tests/browser/sales.mjs)の途中で専用 MCP に引き継ぐ。1440 px と 375 px の Chromium で確認する。保存と接触記録の確定後に応答だけを遮断し、同じ要求の再送、履歴、訂正、再起動、撤回、画面からの外部リクエストがないことを確認する。
 
 [集客と報告の試験](../tests/browser/publications.py)では、[ブラウザーで入力](../tests/browser/publications.mjs)した原稿を専用 MCP と照合する。1440 px で応答を失った保存を再試行し、訂正後は 375 px で再開する。公開・外部送信を行わず、引用した出典、元記事、旧版・改訂版と撤回後の非表示を確認する。
+
+[単価の試験](../tests/browser/unit_cost.py)では、専用 MCP で読み取った金額と資料版を [375 px のブラウザー](../tests/browser/unit-cost.mjs)で照合する。費用と実受付の両方で値・確度・期間と時差を確認し、同じ出典版の内容が異なる応答は表示しない。正常に表示した後の再読込で、保存済み報告が引用した前期の件数だけを試験側で変更する。直前の数値・明細が消え、再試行で元に戻ることを確認する。保存した報告と最新の資料を行き来しても資料の訂正だけでは報告の本文が変わらず、閲覧を撤回した後の読取で内容が消えることを確かめる。
 
 [比較データの保存](report-export.md)は[専用試験](../tests/browser/exports.py)で保存済みの引用を専用 MCP と照合し、全件と選択した範囲、訂正前後、0件と未取得の表示を確かめる。[ブラウザー](../tests/browser/exports.mjs)から実際にダウンロードした CSV と PNG、処理中の版切替、閲覧撤回時の中止も検査する。
 

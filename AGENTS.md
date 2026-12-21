@@ -45,6 +45,8 @@ git check-ignore -v -- .env.local data/sample.csv secrets/example.key backups/te
 
 [日次分析](docs/analysis.md)を変更したら、Python 3.12 で `analysis` に移動し `python3.12 -B -m unittest discover -s tests -v` を実行する。発行後の訂正を訓練入力に混ぜず、基準と候補を同じ実測日で評価する。
 
+[単価の画面](docs/web.md)では 375 px のブラウザーで保存時と最新の値・明細・確度、算出不可の理由、権限が失効した場合の表示を検査する。
+
 [実受付1件当たりの費用](docs/unit-cost.md)を変更したら、単価を持たない旧資料と、費用・受付の出典を指定した資料の両方を検査する。確定時の下書きと訂正後の最新単価、費用だけの訂正、実受付の未取得とゼロ、別の実行の明細と権限の撤回を HTTP と専用 MCP で照合する。
 
 [明細取込](docs/intake.md)を変更するときは、同版再送、到着順の逆転、単位変更と保留、正常な行との混在、訂正前の引用先を確認する。取込ライブラリ内の判定と、認可・永続化・利用側への反映は区別する。
