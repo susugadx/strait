@@ -2,7 +2,7 @@
 
 現在は単一の Cargo パッケージから API とワーカーの起動入口を提供する。API は `GET /health` に応答し、ワーカーはキュー未実装を通知して異常終了する。 [サーバーの起動と検査](setup.md)
 
-初版では一つの製品・リポジトリの中で業務ごとに責務を分けるモジュラーモノリスを採用する。APIとワーカーは同じ版を別プロセスで動かす。WebはJSON APIを呼ぶ。Webからの要求を受けるAPI側と、専用MCP、ワーカーが共通のRustクレートを使う。[構成の決定理由](decisions/0002-architecture.md)と[配布方針](decisions/0003-delivery.md)を参照。DBの物理設計、APIの型生成と版管理は未決定。
+初版では一つの製品・リポジトリの中で業務ごとに責務を分けるモジュラーモノリスを採用する。APIとワーカーは同じ版を別プロセスで動かす。WebはJSON APIを呼ぶ。Webからの要求を受けるAPI側と、専用MCP、ワーカーが共通のRustクレートを使う。[構成の決定理由](decisions/0002-architecture.md)と[配布方針](decisions/0003-delivery.md)を参照。[初期スキーマ](database.md)で事業別の関係と根拠の版を定義する。APIの型生成と版管理は未決定。
 
 初版のバックエンドにはLaravel Rustを採用する。PostgreSQLをデータの正本とし、Laravel Rust標準のDBキューと定期実行を使う。DBキャッシュもPostgreSQLに置き、初期構成にRedisは含めない。HTTP、認証、キューへの接続部分は業務判断から分離して交換できるようにする。フレームワークの版は [`server/Cargo.toml`](../server/Cargo.toml) で固定する。更新前に[再開の試験](research/backend.md)を行う。
 
