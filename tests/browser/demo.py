@@ -5,6 +5,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "local"))
 from lab import laboratory, packet
+from actions import allow_actions
 from folio import configure, correct
 
 
@@ -20,6 +21,8 @@ def main():
         raise SystemExit("先に web/ で npm run build を実行してください。")
     with laboratory(args.binaries) as lab:
         scope = None if args.purpose == "sales" else configure(lab, args.purpose)
+        if scope is not None:
+            allow_actions(lab, scope)
         interact(lab, scope)
 
 

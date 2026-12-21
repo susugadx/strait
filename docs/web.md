@@ -20,7 +20,7 @@ python3 -B tests/browser/demo.py server/target/debug
 
 端末に表示される一時リンクをローカルのブラウザーで開く。タブには一時キーが入るため、リンクや端末を共有しない。端末で空のまま Enter を押すと専用サーバーが終了し、データも消える。ブラウザーのタブも閉じる。実データを入力しない。
 
-営業の例は業務名を省略して起動する。他の業務は上記の最後のコマンドを次のどちらかに替える。それぞれの起動で新しい隔離 DB を使う。
+営業の例は業務名を省略して起動する。他の業務は上記の最後のコマンドを次のどちらかに替える。それぞれの起動で新しい隔離 DB を使う。この2業務のデモは起動時に、架空の仕事への[施策の記録](action-desk.md)を Web に許可する。実施済みと記録しても、実際の公開・送信や計測は行わない。
 
 | 業務 | 起動コマンド |
 | --- | --- |
@@ -63,10 +63,13 @@ python3 -B tests/browser/demo.py server/target/debug
 ```sh
 python3 -B tests/browser/sales.py server/target/debug
 python3 -B tests/browser/publications.py server/target/debug
+python3 -B tests/browser/actions.py server/target/debug
 ```
 
 [試験](../tests/browser/sales.py)は隔離 DB を用意し、[ブラウザー操作](../tests/browser/sales.mjs)の途中で専用 MCP に引き継ぐ。1440 px と 375 px の Chromium で確認する。保存と接触記録の確定後に応答だけを遮断し、同じ要求の再送、履歴、訂正、再起動、撤回、画面からの外部リクエストがないことを確認する。
 
 [集客と報告の試験](../tests/browser/publications.py)では、[ブラウザーで入力](../tests/browser/publications.mjs)した原稿を専用 MCP と照合する。1440 px で応答を失った保存を再試行し、訂正後は 375 px で再開する。公開・外部送信を行わず、引用した出典、元記事、旧版・改訂版と撤回後の非表示を確認する。
+
+[施策の試験](../tests/browser/actions.py)は[狭幅の画面](../tests/browser/actions.mjs)で保留から手動の実施に進み、再送、改訂、見送りと権限撤回を確認する。専用 MCP で同じ履歴を読み、追記が Web に限られることも照合する。
 
 CI では Web の単体試験とビルド、実 HTTP と MCP の試験を実行する。実ブラウザーは上記のローカル試験で別に確認する。実利用者の認証、異なるブラウザーや端末間の同期、公開された MCP クライアントとの接続は別途確認する。

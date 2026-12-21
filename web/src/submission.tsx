@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { ApiError, recordContact, saveDraft } from './api.ts';
+import { ApiError, recordAction, recordContact, saveDraft } from './api.ts';
+import type { RecordAction } from './actions.ts';
 import type { Change, Version } from './contract.ts';
 import type { SheetSave } from './sheet.ts';
 
@@ -9,17 +10,17 @@ export interface Connection {
   reload: () => Promise<unknown>;
 }
 
-type Write = Change | SheetSave;
-type Notice = { text: string; error: boolean };
+type Write = Change | SheetSave | RecordAction;
+type Notice = { text: string; error: boolean; action: boolean; checkPerformed?: boolean };
 
 // 保存と手動の再取得を直列化する。結果不明時に送れるのは元の要求だけ。
-export function useSubmission({ token, activity, reload }: Connection, onSaved: (version: Version) => void, onContact?: () => void) {
+export function useSubmission({ token, activity, reload }: Connection, onSaved: (version: Version) => void, onRecorded: () => void, canRecordAction = false) {
   const inFlight = useRef(false);
   const [busy, setBusy] = useState(false);
   const [retry, setRetry] = useState<Write | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
 
-  const resumeAt = useRef<'refresh' | 'editor' | null>(null);
+  const resumeAt = useRef<'refresh' | 'editor' | 'action-notice' | 'retry-write' | null>(null);
 
   // 読取中は内容を隠す。許可を再確認して操作できる状態になったときだけ位置を戻す。
   useLayoutEffect(() => {
@@ -45,6 +46,7 @@ export function useSubmission({ token, activity, reload }: Connection, onSaved: 
 
   async function submit(change: Write) {
     if (inFlight.current || activity || (retry && retry !== change)) return;
+    const action = change.operation === 'record_action';
     inFlight.current = true;
     setBusy(true);
     setNotice(null);
@@ -53,17 +55,19 @@ export function useSubmission({ token, activity, reload }: Connection, onSaved: 
         if (change.operation === 'save_draft') {
           const version = await saveDraft(token, change);
           onSaved(version);
-          setNotice({ text: `下書きを保存しました · 第 ${version.revision} 版`, error: false });
+          setNotice({ text: `下書きを保存しました · 第 ${version.revision} 版`, error: false, action });
         } else {
-          await recordContact(token, change);
-          onContact?.();
-          setNotice({ text: '接触結果を記録しました', error: false });
+          if (action) await recordAction(token, change);
+          else await recordContact(token, change);
+          onRecorded();
+          setNotice({ text: action ? '施策を記録しました' : '接触結果を記録しました', error: false, action });
         }
         setRetry(null);
       } catch (error) {
         if (!(error instanceof ApiError) || error.code === 'unavailable') {
           setRetry(change);
-          setNotice({ text: '保存結果を確認できません。同じ内容で再試行できます。', error: true });
+          setNotice({ text: '保存結果を確認できません。同じ内容で再試行できます。', error: true, action });
+          if (action) resumeAt.current = 'retry-write';
           return;
         }
         setRetry(null);
@@ -73,11 +77,15 @@ export function useSubmission({ token, activity, reload }: Connection, onSaved: 
           conflict: '仕事が更新されています。最新の情報を読み込んでから編集してください。',
           denied: 'この操作は許可されていません。保存版と履歴を確認してください。',
         }[error.code];
-        setNotice({ text, error: true });
-        if (error.code !== 'denied') return;
+        // 「denied」は実施日時が記録時点より未来でも返る。再読込後の許可を見て案内する。
+        const checkPerformed = error.code === 'denied' && action && change.disposition === 'accepted';
+        setNotice({ text, error: true, action, checkPerformed });
+        if (action) resumeAt.current = 'action-notice';
+        // 施策では資料の定義変更による拒否でも仕事全体が比較不能になり得る。
+        if (!action && error.code !== 'denied') return;
       }
-      resumeAt.current = 'editor';
-      // 書込と閲覧は別の許可。書込の成功後と拒否後には必ず閲覧可否を再確認。
+      resumeAt.current = action ? 'action-notice' : 'editor';
+      // 書込と閲覧は別の許可。成功後と権限拒否後、施策の確定した失敗後に再確認。
       await reload();
     } finally {
       inFlight.current = false;
@@ -85,12 +93,15 @@ export function useSubmission({ token, activity, reload }: Connection, onSaved: 
     }
   }
 
-  const message = notice && <div className={notice.error ? 'notice error' : 'notice'} role={notice.error ? 'alert' : 'status'}>
-    {notice.text}
-    {retry && <button className="button secondary" type="button" disabled={busy} onClick={() => void submit(retry)}>
+  const message = notice && <div className={notice.error ? 'notice error' : 'notice'} role={notice.error ? 'alert' : 'status'}
+    id={notice.action ? 'action-notice' : undefined} tabIndex={-1}>
+    {notice.checkPerformed && canRecordAction
+      ? '施策を記録できませんでした。実施日時がサーバーの現在時刻より先になっていないか、端末の時計と保存版を確認してください。'
+      : notice.text}
+    {retry && <button id="retry-write" className="button secondary" type="button" disabled={busy} onClick={() => void submit(retry)}>
       同じ内容で再試行
     </button>}
   </div>;
 
-  return { submit, refresh, frozen: busy || !!retry || !!activity, message, clearNotice: () => setNotice(null) };
+  return { submit, refresh, frozen: busy || !!retry || !!activity, message, actionNotice: notice?.action, clearNotice: () => setNotice(null) };
 }

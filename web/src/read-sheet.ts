@@ -1,5 +1,6 @@
 import { isId, type Evidence, type Scope, type SourceVersion, type Version } from './contract.ts';
 import { sameVersion, validText } from './model.ts';
+import { actionTime, canAppend, lastAction, readableYear, validActionNote, type ActionEvent, type ActionHistory } from './actions.ts';
 import {
   assessments, changes, editorKey, fields, memoKey, sameSources,
   type Count, type Memo, type Observation, type References, type SheetDraft, type SheetPurpose, type SheetVersion, type SheetWork,
@@ -78,6 +79,54 @@ function matchesDraft(draft: unknown, refs: References): draft is SheetDraft {
     && Array.isArray(source_versions) && source_versions.every(source) && sameSources(source_versions, refs.evidence);
 }
 
+function timestamp(value: unknown): value is string {
+  if (typeof value !== 'string'
+    || !/^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,6})?(?:Z|[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00))$/.test(value)
+    || value.startsWith('0000-') || value.endsWith('-00:00') || !readableYear(new Date(actionTime(value).second))) return false;
+  const day = value.slice(0, 10);
+  return new Date(day).toISOString().startsWith(day);
+}
+
+function compareTime(left: string, right: string) {
+  const a = actionTime(left);
+  const b = actionTime(right);
+  return a.second - b.second || a.micros - b.micros;
+}
+
+function actionEvent(value: unknown): value is ActionEvent {
+  if (!object(value) || Object.keys(value).length !== 9 || !version(value) || !isId(value.action_id)
+    || !validActionNote(value.note) || !timestamp(value.recorded_at)) return false;
+  const { disposition, implementation_id, performed_at, review_at } = value;
+  if (disposition === 'accepted') {
+    return isId(implementation_id) && timestamp(performed_at) && timestamp(review_at)
+      && compareTime(performed_at, value.recorded_at) <= 0 && compareTime(performed_at, review_at) < 0;
+  }
+  if (implementation_id !== null || performed_at !== null) return false;
+  return (disposition === 'deferred' && timestamp(review_at)) || (disposition === 'rejected' && review_at === null);
+}
+
+function readActions(result: Record<string, unknown>, saved: Map<string, SheetVersion>) {
+  if (!Object.hasOwn(result, 'can_record_action') && !Object.hasOwn(result, 'actions')) return false;
+  if (typeof result.can_record_action !== 'boolean' || !Array.isArray(result.actions)) return;
+  // 同時刻でも受付順を維持し、同じ施策 ID を別の保存版で使い回さない。
+  const histories = new Map<string, ActionHistory>();
+  for (const event of result.actions) {
+    if (!actionEvent(event)) return;
+    const draft = saved.get(editorKey(event));
+    if (!draft) return;
+    const history = histories.get(event.action_id);
+    if (history) {
+      if (!canAppend(lastAction(history), event, event.disposition)) return;
+      history.push(event);
+    } else {
+      const first: ActionHistory = [event];
+      draft.actions.push(first);
+      histories.set(event.action_id, first);
+    }
+  }
+  return result.can_record_action;
+}
+
 export function parseSheet(scope: Scope<SheetPurpose>, result: Record<string, unknown>): SheetWork | undefined {
   const { objective, sources, drafts } = result;
   if (!text(objective) || !Array.isArray(sources) || !sources.every(object) || !Array.isArray(drafts)) return;
@@ -105,12 +154,14 @@ export function parseSheet(scope: Scope<SheetPurpose>, result: Record<string, un
     if (!object(item) || !version(item) || saved.has(editorKey(item))) return;
     const refs = references(scope.purpose, item.cited_sources, item.cited_content, item.comparison);
     if (!refs || !matchesDraft(item.draft, refs)) return;
-    saved.set(editorKey(item), { artifact_id: item.artifact_id, revision: item.revision, draft: item.draft, references: refs });
+    saved.set(editorKey(item), { artifact_id: item.artifact_id, revision: item.revision, draft: item.draft, references: refs, actions: [] });
   }
   for (const { draft } of saved.values()) {
     if (!('article' in draft)) continue;
     const parent = saved.get(editorKey(draft.article));
     if (!parent || !sameVersion(parent, draft.article) || !('kind' in parent.draft) || parent.draft.kind !== 'article') return;
   }
-  return { scope, objective, latest, memos, drafts: [...saved.values()] };
+  const canRecordAction = readActions(result, saved);
+  if (canRecordAction === undefined) return;
+  return { scope, objective, latest, memos, drafts: [...saved.values()], canRecordAction };
 }

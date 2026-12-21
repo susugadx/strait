@@ -1,4 +1,5 @@
 import type { Evidence, Period, SaveDraft, Scope, SourceVersion, Version } from './contract.ts';
+import type { ActionHistory } from './actions.ts';
 import { sameVersion, validText } from './model.ts';
 
 export type SheetPurpose = 'acquisition' | 'client_operations';
@@ -61,6 +62,7 @@ export type References = { evidence: Evidence[] } & (
 export interface SheetVersion extends Version {
   draft: SheetDraft;
   references: References;
+  actions: ActionHistory[];
 }
 export interface Memo {
   evidence: Evidence;
@@ -68,6 +70,7 @@ export interface Memo {
 }
 
 export interface SheetWork {
+  canRecordAction: boolean;
   memos: Memo[];
   scope: Scope<SheetPurpose>;
   objective: string;
