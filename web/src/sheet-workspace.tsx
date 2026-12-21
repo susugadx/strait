@@ -4,6 +4,7 @@ import { ReportExport } from './report-export.tsx';
 import { ActionDesk, ActionSummary, useActionEditor } from './action-desk.tsx';
 import { draftLabel, isLatest, sameVersion, validText } from './model.ts';
 import { ReferenceDetails } from './references.tsx';
+import { UnitDownload } from './unit-download.tsx';
 import {
   buildDraft, editorKey, fields, fieldText, kindOf, kinds, memoKey, resolveSheet, sameSources, selectMemos, sourceRefs, versionRef,
   type Edit, type Field, type Kind, type References, type Selection, type SheetWork,
@@ -66,6 +67,9 @@ export function SheetWorkspace({ work, ...connection }: Connection & { work: She
   });
   const [edits, setEdits] = useState<Record<string, Edit | undefined>>({});
   const [validation, setValidation] = useState(false);
+  // 照合で出力を中止すると、再読込中に出力欄が消える。案内だけをこの仕事に残す。
+  const [stopped, setStopped] = useState<string>();
+  const clearStopped = () => setStopped(undefined);
   const key = editorKey(selection);
   const actionEditor = useActionEditor(key);
   const now = useReviewTime(work);
@@ -80,13 +84,20 @@ export function SheetWorkspace({ work, ...connection }: Connection & { work: She
     setEdits(all => ({ ...all, [key]: undefined }));
     actionEditor.close();
     setSelection(version);
+    clearStopped();
     setValidation(false);
   }, actionEditor.discard, work.canRecordAction);
+
+  function stopExport(operation: string) {
+    setStopped(operation);
+    return refresh();
+  }
 
   function choose(next: Selection) {
     if (frozen) return;
     actionEditor.close();
     setSelection(next);
+    clearStopped();
     setValidation(false);
     clearNotice();
     if (window.matchMedia('(max-width: 760px)').matches) goToSection('editor');
@@ -94,6 +105,7 @@ export function SheetWorkspace({ work, ...connection }: Connection & { work: She
 
   function update(text: Edit['text'], use?: References) {
     clearNotice();
+    if (use) clearStopped();
     setEdits(all => ({
       ...all,
       [key]: {
@@ -138,11 +150,14 @@ export function SheetWorkspace({ work, ...connection }: Connection & { work: She
             手動で編集 · {acquisition ? '公開・送信はしません' : '顧客には送信しません'}
           </div>
         </div>
-        <button type="button" id="refresh" className="button refresh" disabled={frozen} onClick={() => void refresh()}>
+        <button type="button" id="refresh" className="button refresh" disabled={frozen} onClick={() => { clearStopped(); void refresh(); }}>
           <span aria-hidden="true">↻</span> 最新を読み込む
         </button>
       </header>
 
+      {stopped && <p className="notice error" role="alert" data-testid="export-stopped">
+        閲覧許可または資料の一致を確認できなかったため、{stopped}を中止しました。資料を確認してからやり直してください。
+      </p>}
       <div className="desk-grid">
         <section id="comparison" className="panel panel-comparison" tabIndex={-1} aria-labelledby="comparison-heading">
           <div className="panel-heading">
@@ -152,7 +167,13 @@ export function SheetWorkspace({ work, ...connection }: Connection & { work: She
             {refs && <span className="pill">{originalRefs ? (saved ? '保存時の資料' : '元記事の資料') : latest ? '最新の資料' : '編集中の資料'}</span>}
           </div>
           {refs && <ReferenceDetails refs={refs} />}
-          {!refs && <p className="archived">編集中の資料を確認できません。最新の資料を選び、入力した内容を確認してください。</p>}
+          {refs?.comparison && refs.unit_cost && (latest || originalRefs) &&
+            <UnitDownload key={JSON.stringify([work.scope, key, originalRefs, selected])}
+              work={work} version={originalRefs && saved ? versionRef(saved) : undefined}
+              token={connection.token} frozen={frozen} onCheck={clearStopped}
+              onMismatch={() => stopExport('単価CSVの保存')} />}
+          {!available && <p className="archived">選んだ版の資料を確認できません。保存済みの一覧から選び直すか、新規作成に切り替えてください。</p>}
+          {available && !refs && <p className="archived">編集中の資料を確認できません。最新の資料を選び、入力した内容を確認してください。</p>}
           {canChoose && <details className="memo-picker">
             <summary>引用するメモを選ぶ</summary>
             <p>選んだ順に引用します。最低1件は残してください。</p>
@@ -175,13 +196,13 @@ export function SheetWorkspace({ work, ...connection }: Connection & { work: She
               </label>;
             })}
           </details>}
-          {!archived && !latest && <div className="reference-choice">
+          {available && !archived && !latest && <div className="reference-choice">
             <p>最新の資料に切り替えても入力中の文章は変わりません。</p>
             <button className="button secondary" data-testid="apply-latest" disabled={frozen} onClick={() => update({}, work.latest)}>
               最新の資料を反映
             </button>
           </div>}
-          {!archived && original && !originalRefs && <div className="reference-choice">
+          {available && !archived && original && !originalRefs && <div className="reference-choice">
             <p>引用する資料を変更しました。保存前に本文を確認してください。</p>
             <button className="button secondary" disabled={frozen} onClick={() => update({}, original)}>
               {saved ? '保存時の資料に戻す' : '元記事の資料に戻す'}
@@ -271,7 +292,8 @@ export function SheetWorkspace({ work, ...connection }: Connection & { work: She
             now={now} clearNotice={clearNotice} message={actionNotice && message} />}
         </section>
         {!frozen && saved && kind === 'report' && <ReportExport key={key} token={connection.token}
-          work={work} saved={saved} frozen={frozen} refresh={refresh} />}
+          work={work} saved={saved} frozen={frozen} onCheck={clearStopped}
+          onMismatch={() => stopExport('比較データの出力')} />}
       </div>
     </div>}
   </Shell>;
