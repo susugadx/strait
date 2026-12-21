@@ -1,6 +1,7 @@
 import { EvidenceList } from './editor.tsx';
 import { periodLabel } from './model.ts';
 import { assessments, changes, countLabel, type References } from './sheet.ts';
+import { UnitCostPanel } from './unit-cost-panel.tsx';
 
 export function ReferenceDetails({ refs }: { refs: References }) {
   if (!refs.comparison) return <EvidenceList items={refs.evidence} notes={refs.content} />;
@@ -23,6 +24,7 @@ export function ReferenceDetails({ refs }: { refs: References }) {
       <span className="field-caption">照合結果</span>
       <p>{assessments[comparison.assessment]}</p>
     </div>
+    {refs.unit_cost && <UnitCostPanel unitCost={refs.unit_cost} />}
     <dl className="report-definitions">
       <dt>前期</dt><dd>{periodLabel(before.period)}</dd>
       <dt>後期</dt><dd>{periodLabel(after.period)}</dd>

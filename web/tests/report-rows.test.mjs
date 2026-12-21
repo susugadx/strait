@@ -160,7 +160,13 @@ test('日本語のCSVはBOMを付けず、CRLFと引用符で改行・カンマ�
   data[0].evidence.locator = '架空,"原本"\r\n次行';
   data[0].evidence.published_at = '2026-12-16T08:55:00+09:00';
   data[0].evidence.usage_terms = '社内のみ\n手動比較';
-  const work = parsed(snapshot([saved(first, data)]));
+  const input = snapshot([saved(first, data)]);
+  // 同じ出典の別版にある掲載条件を取り違えず、保存時の版だけを出力する。
+  const original = input.drafts[0].cited_sources[0].source;
+  const latest = input.sources[0].evidence.source;
+  assert.equal(original.source_id, latest.source_id);
+  assert.notEqual(original.revision, latest.revision);
+  const work = parsed(input);
   const csv = reportCsv(selectReportRows(work, { scope, version: first, cells: ['before.events'] }));
   const expected = [
     '事業ID,目的,仕事ID,報告ID,報告版,対象ID,時期,指標,指標定義,開始日時（以上）,終了日時（未満）,UTCオフセット,出典ID,出典版,所在,取得日時,公開日時,利用条件,単位,状態,値',

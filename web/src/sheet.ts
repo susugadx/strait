@@ -1,5 +1,6 @@
 import type { Evidence, Period, SaveDraft, Scope, SourceVersion, Version } from './contract.ts';
 import type { ActionHistory } from './actions.ts';
+import type { UnitCost, UnitCostSources } from './unit-cost.ts';
 import { sameVersion, validText } from './model.ts';
 
 export type SheetPurpose = 'acquisition' | 'client_operations';
@@ -39,6 +40,7 @@ export interface Observation {
   unit: '件';
   events: Count;
   receptions: Count;
+  unit_cost_sources?: UnitCostSources;
 }
 
 export const changes = { decreased: '減少', unchanged: '不変', increased: '増加', unknown: '不明' };
@@ -57,7 +59,7 @@ interface Comparison {
 
 export type References = { evidence: Evidence[] } & (
   | { comparison: null; content: string[] }
-  | { comparison: Comparison; content: Observation[] }
+  | { comparison: Comparison; content: Observation[]; unit_cost?: UnitCost }
 );
 export interface SheetVersion extends Version {
   draft: SheetDraft;

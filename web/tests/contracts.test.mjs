@@ -173,6 +173,12 @@ test('an unsent version and an explicit outcome have different contact transitio
   assert.deepEqual(nextContact('lost'), []);
 });
 
+test('期間の UTC 表記が小文字でも時差は一度だけ表示する', () => {
+  assert.equal(periodLabel({
+    start_at: '2026-01-01t00:00:00z', end_at: '2026-01-08T01:30:00.00001Z', time_zone: '+00:00',
+  }), '2026/01/01 00:00 〜 2026/01/08 01:30:00.00001 未満（UTC+00:00）');
+});
+
 test('a period keeps the exclusive end time and the supplied time zone', () => {
   assert.equal(periodLabel({
     start_at: '2026-12-09T08:05:02.5-03:30', end_at: '2026-12-09T12:00:00-03:30', time_zone: '-03:30',

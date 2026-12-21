@@ -1,4 +1,5 @@
-import { isId, type Evidence, type Scope, type SourceVersion, type Version } from './contract.ts';
+import { isId, type Evidence, type Period, type Scope, type SourceVersion, type Version } from './contract.ts';
+import { consistentUnitCosts, matchesResult, quantity, type Basis, type UnitCost } from './unit-cost.ts';
 import { sameVersion, validText } from './model.ts';
 import { actionTime, canAppend, lastAction, readableYear, validActionNote, type ActionEvent, type ActionHistory } from './actions.ts';
 import {
@@ -38,14 +39,72 @@ function evidence(value: unknown): value is Evidence {
 
 function count(value: unknown): value is Count {
   return object(value) && (value.state === 'not_acquired'
-    ? !Object.hasOwn(value, 'value')
-    : value.state === 'measured' && typeof value.value === 'string' && /^(0|[1-9][0-9]{0,19})$/.test(value.value)
-      && BigInt(value.value) <= 18446744073709551615n);
+    ? Object.keys(value).length === 1
+    : value.state === 'measured' && Object.keys(value).length === 2 && quantity(value.value));
+}
+
+function detailSource(value: unknown): value is SourceVersion {
+  return source(value) && Object.keys(value).length === 2;
 }
 
 function observation(value: unknown): value is Observation {
-  return object(value) && isId(value.subject_id) && period(value.period) && value.unit === '件'
-    && text(value.event_definition) && text(value.reception_definition) && count(value.events) && count(value.receptions);
+  if (!object(value) || !isId(value.subject_id) || !period(value.period) || value.unit !== '件'
+    || !text(value.event_definition) || !text(value.reception_definition) || !count(value.events) || !count(value.receptions)) return false;
+  if (!('unit_cost_sources' in value)) return !('unit_cost' in value);
+  const refs = value.unit_cost_sources;
+  return Object.keys(value).length === 8 && object(refs) && Object.keys(refs).length === 2
+    && detailSource(refs.cost) && detailSource(refs.receptions) && refs.cost.source_id !== refs.receptions.source_id;
+}
+
+// 集計本文は元の表記、出典側はサーバーで整形された時刻になる。オフセットとマイクロ秒まで照合する。
+function validPeriod({ start_at, end_at, time_zone }: Period) {
+  const matches = (stamp: string) => sourceTime(stamp.toUpperCase())
+    && stamp.toUpperCase().replace(/Z$/, '+00:00').slice(-6) === time_zone;
+  return matches(start_at) && matches(end_at) && compareTime(start_at, end_at) < 0;
+}
+
+function duration(period: Period) {
+  // 長い期間もマイクロ秒単位で比較する。actionTime の second は秒境界のミリ秒。
+  const start = actionTime(period.start_at.toUpperCase());
+  const end = actionTime(period.end_at.toUpperCase());
+  return BigInt(end.second - start.second) * 1000n + BigInt(end.micros - start.micros);
+}
+
+function sourceDates(item: Evidence) {
+  return sourceTime(item.acquired_at.toUpperCase())
+    && (item.published_at === null || sourceTime(item.published_at.toUpperCase()));
+}
+
+function matchesPeriod(item: Evidence, period: Period) {
+  return item.period !== null && validPeriod(item.period) && item.period.time_zone === period.time_zone
+    && compareTime(item.period.start_at, period.start_at) === 0 && compareTime(item.period.end_at, period.end_at) === 0;
+}
+
+function basis<Unit extends '円' | '件'>(value: unknown, unit: Unit, expected: SourceVersion,
+  after: Observation, summary: Evidence): value is Basis<Unit> {
+  if (!object(value) || Object.keys(value).length !== 2 || !evidence(value.evidence) || !object(value.content)) return false;
+  const { evidence: item, content } = value;
+  if (Object.keys(item).length !== 6 || !detailSource(item.source) || memoKey(item.source) !== memoKey(expected)
+    || item.source.source_id === summary.source.source_id || item.usage_terms !== summary.usage_terms
+    || !sourceDates(item)
+    || !matchesPeriod(item, after.period) || Object.keys(content).length !== 4 || content.unit !== unit
+    || content.subject_id !== after.subject_id || content.reception_definition !== after.reception_definition) return false;
+  const reading = content.observation;
+  return object(reading) && (reading.state === 'not_acquired' ? Object.keys(reading).length === 1
+    : reading.state === 'measured' && Object.keys(reading).length === 3 && quantity(reading.value)
+      && (reading.finality === 'final' || reading.finality === 'provisional'));
+}
+
+function unitCost(value: unknown, items: Evidence[], content: Observation[]): value is UnitCost {
+  const after = content[1];
+  const refs = after.unit_cost_sources;
+  if (!refs || !object(value) || Object.keys(value).length !== 3
+    || !basis(value.cost, '円', refs.cost, after, items[1])
+    || !basis(value.receptions, '件', refs.receptions, after, items[1])) return false;
+  const reading = value.receptions.content.observation;
+  return (reading.state === 'not_acquired' ? after.receptions.state === 'not_acquired'
+    : after.receptions.state === 'measured' && reading.value === after.receptions.value)
+    && matchesResult(value.cost.content.observation, reading, value.result);
 }
 
 function known<T extends object>(labels: T, key: unknown): key is keyof T {
@@ -53,21 +112,30 @@ function known<T extends object>(labels: T, key: unknown): key is keyof T {
 }
 
 // 比較可否や増減を決めるのはサーバー。画面では目的に応じた項目と対応する出典版の揃った組だけを受け取る。
-function references(purpose: SheetPurpose, items: unknown, content: unknown, comparison: unknown): References | undefined {
+function references(purpose: SheetPurpose, items: unknown, content: unknown, row: Record<string, unknown>): References | undefined {
+  const { comparison } = row;
   if (!Array.isArray(items) || !items.length || !items.every(evidence)
-    || !Array.isArray(content) || items.length !== content.length) return;
+    || !Array.isArray(content) || items.length !== content.length || 'unit_cost_sources' in row) return;
   if (purpose === 'acquisition') {
-    if (comparison === null && content.every(text)) return { evidence: items, content, comparison };
+    if (comparison === null && !('unit_cost' in row) && content.every(text)) return { evidence: items, content, comparison };
     return;
   }
-  if (items.length !== 2 || !content.every(observation) || !object(comparison)) return;
+  if (items.length !== 2 || !content.every(observation) || content[0].unit_cost_sources || !object(comparison)) return;
+  const [before, after] = content;
+  if (before.subject_id !== after.subject_id || before.reception_definition !== after.reception_definition
+    || before.event_definition !== after.event_definition || before.period.time_zone !== after.period.time_zone
+    || !content.every((row, i) => sourceDates(items[i]) && validPeriod(row.period) && matchesPeriod(items[i], row.period))
+    || compareTime(before.period.end_at, after.period.start_at) > 0
+    || duration(before.period) !== duration(after.period)) return;
   const { events, receptions, assessment } = comparison;
   if (!known(changes, events) || !known(changes, receptions) || !known(assessments, assessment)) return;
-  return { evidence: items, content, comparison: { events, receptions, assessment } };
+  const refs = { evidence: items, content, comparison: { events, receptions, assessment } };
+  if (!('unit_cost' in row)) return content[1].unit_cost_sources ? undefined : refs;
+  if (unitCost(row.unit_cost, items, content)) return { ...refs, unit_cost: row.unit_cost };
 }
 
 function matchesDraft(draft: unknown, refs: References): draft is SheetDraft {
-  if (!object(draft)) return false;
+  if (!object(draft) || 'unit_cost' in draft || 'unit_cost_sources' in draft) return false;
   if (refs.comparison) {
     return !('kind' in draft) && !('article' in draft) && fields.report.every(field => text(draft[field]))
       && source(draft.before) && source(draft.after) && sameSources([draft.before, draft.after], refs.evidence);
@@ -79,17 +147,23 @@ function matchesDraft(draft: unknown, refs: References): draft is SheetDraft {
     && Array.isArray(source_versions) && source_versions.every(source) && sameSources(source_versions, refs.evidence);
 }
 
-function timestamp(value: unknown): value is string {
+// 資料の日時は記載されたオフセットで年と暦日を検査する。
+function sourceTime(value: unknown): value is string {
   if (typeof value !== 'string'
     || !/^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,6})?(?:Z|[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00))$/.test(value)
-    || value.startsWith('0000-') || value.endsWith('-00:00') || !readableYear(new Date(actionTime(value).second))) return false;
+    || value.startsWith('0000-') || value.endsWith('-00:00') || !Number.isFinite(actionTime(value).second)) return false;
   const day = value.slice(0, 10);
   return new Date(day).toISOString().startsWith(day);
 }
 
+// 施策の履歴は UTC に直した年も範囲内に限る。
+function timestamp(value: unknown): value is string {
+  return sourceTime(value) && readableYear(new Date(actionTime(value).second));
+}
+
 function compareTime(left: string, right: string) {
-  const a = actionTime(left);
-  const b = actionTime(right);
+  const a = actionTime(left.toUpperCase());
+  const b = actionTime(right.toUpperCase());
   return a.second - b.second || a.micros - b.micros;
 }
 
@@ -130,7 +204,7 @@ function readActions(result: Record<string, unknown>, saved: Map<string, SheetVe
 export function parseSheet(scope: Scope<SheetPurpose>, result: Record<string, unknown>): SheetWork | undefined {
   const { objective, sources, drafts } = result;
   if (!text(objective) || !Array.isArray(sources) || !sources.every(object) || !Array.isArray(drafts)) return;
-  const latest = references(scope.purpose, sources.map(item => item.evidence), sources.map(item => item.content), result.comparison);
+  const latest = references(scope.purpose, sources.map(item => item.evidence), sources.map(item => item.content), result);
   if (!latest) return;
   const memos: Memo[] = [];
   if (scope.purpose === 'acquisition') {
@@ -152,7 +226,7 @@ export function parseSheet(scope: Scope<SheetPurpose>, result: Record<string, un
   const saved = new Map<string, SheetVersion>();
   for (const item of drafts) {
     if (!object(item) || !version(item) || saved.has(editorKey(item))) return;
-    const refs = references(scope.purpose, item.cited_sources, item.cited_content, item.comparison);
+    const refs = references(scope.purpose, item.cited_sources, item.cited_content, item);
     if (!refs || !matchesDraft(item.draft, refs)) return;
     saved.set(editorKey(item), { artifact_id: item.artifact_id, revision: item.revision, draft: item.draft, references: refs, actions: [] });
   }
@@ -161,6 +235,7 @@ export function parseSheet(scope: Scope<SheetPurpose>, result: Record<string, un
     const parent = saved.get(editorKey(draft.article));
     if (!parent || !sameVersion(parent, draft.article) || !('kind' in parent.draft) || parent.draft.kind !== 'article') return;
   }
+  if (latest.comparison && !consistentUnitCosts([latest, ...[...saved.values()].map(item => item.references)])) return;
   const canRecordAction = readActions(result, saved);
   if (canRecordAction === undefined) return;
   return { scope, objective, latest, memos, drafts: [...saved.values()], canRecordAction };
