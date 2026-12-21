@@ -1,0 +1,6 @@
+[package]
+name = "strait-profit"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Strait の案件別採算と接点への金額配分"

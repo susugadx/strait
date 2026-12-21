@@ -32,7 +32,7 @@ cargo run --locked --manifest-path server/Cargo.toml --bin strait-worker
 
 リポジトリのルートで、CI と同じコマンドを実行します。テストでは `/health` の `200`、未登録パスの `404`、通常のリクエストで未信頼のホストを拒否する `400`、別プロセスで実行したワーカーの終了コードと標準エラーを確認します。
 
-サーバーと独立したクレートを Bash で順に検査します。[共通の入出力例](api.md)と[明細の取込](intake.md)の試験も含みます。
+サーバーと独立したクレートを Bash で順に検査します。[共通の入出力例](api.md)、[明細の取込](intake.md)、[採算と工数](profit.md)の試験も含みます。
 
 ```sh
 set -euo pipefail
