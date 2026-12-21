@@ -6,6 +6,8 @@ use serde::{Deserialize, Deserializer, Serialize, de::Error};
 
 use crate::{ErrorCode, Id, Period, SourceRef, Text, value};
 
+pub mod unit_cost;
+
 /// 本文を改訂しても、比較する値は選んだ出典版から読み直す。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Draft(DraftFields);
@@ -53,6 +55,12 @@ struct ObservationFields {
     unit: Text,
     events: Count,
     receptions: Count,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "unit_cost::sources"
+    )]
+    unit_cost_sources: Option<unit_cost::Sources>,
 }
 
 impl<'de> Deserialize<'de> for Observation {
@@ -68,6 +76,11 @@ impl<'de> Deserialize<'de> for Observation {
 impl Observation {
     pub fn period(&self) -> Period {
         self.0.period
+    }
+
+    /// 後期の集計版が指定する費用と受付の出典版。内容の照合には unit_cost::calculate を使う。
+    pub fn unit_cost_sources(&self) -> Option<unit_cost::Sources> {
+        self.0.unit_cost_sources
     }
 }
 
@@ -146,6 +159,7 @@ pub struct Comparison {
 }
 
 /// 対象・定義が一致し、同じ UTC オフセットで重ならない同じ長さの期間だけを比較する。
+/// 単価の参照先の検査や計算は行わない。
 pub fn compare(before: &Observation, after: &Observation) -> Result<Comparison, ErrorCode> {
     let (a, b) = (&before.0, &after.0);
     let duration = |p: Period| p.end_at().as_datetime() - p.start_at().as_datetime();

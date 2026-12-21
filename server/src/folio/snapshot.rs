@@ -1,3 +1,5 @@
+mod unit_cost;
+
 use super::*;
 use crate::access::purpose;
 use serde::Serialize;
@@ -55,38 +57,25 @@ pub(super) struct Snapshot {
     actions: Vec<Event>,
 }
 
-fn comparison(
-    purpose: Purpose,
-    sources: &[&Material],
-) -> Result<Option<report::Comparison>, ErrorCode> {
-    if sources.is_empty() {
-        return Err(Denied);
-    }
-    if purpose == Purpose::Acquisition {
-        for source in sources {
-            if source.evidence.locator.as_str() != "架空の相談メモ"
-                || source.evidence.period.is_some()
-                || serde_json::from_value::<Text>(source.content.clone()).is_err()
-            {
-                return Err(Denied);
-            }
+struct Resolved<'a> {
+    sources: Vec<&'a Material>,
+    comparison: Option<report::Comparison>,
+    unit_cost: Option<report::unit_cost::UnitCost>,
+}
+
+impl Resolved<'_> {
+    fn attach(&self, target: &mut Value) {
+        target["comparison"] = json!(self.comparison);
+        if let Some(value) = &self.unit_cost {
+            target["unit_cost"] = json!(value);
         }
-        return Ok(None);
     }
-    let [first, second] = sources else {
-        return Err(Denied);
-    };
-    let observation = |m: &Material| -> Result<report::Observation, ErrorCode> {
-        let value: report::Observation =
-            serde_json::from_value(m.content.clone()).map_err(|_| Denied)?;
-        if m.evidence.locator.as_str() != "架空の受付集計"
-            || Some(value.period()) != m.evidence.period
-        {
-            return Err(Denied);
-        }
-        Ok(value)
-    };
-    report::compare(&observation(first)?, &observation(second)?).map(Some)
+}
+
+fn valid_memo(source: &Material) -> bool {
+    source.evidence.locator.as_str() == "架空の相談メモ"
+        && source.evidence.period.is_none()
+        && serde_json::from_value::<Text>(source.content.clone()).is_ok()
 }
 
 impl Snapshot {
@@ -154,10 +143,9 @@ impl Snapshot {
         }
         for item in &result.saved {
             result.check_parent(&item.draft)?;
-            let cited = result
-                .cited(item.row.run_id, &item.draft.refs())
-                .ok_or(Denied)?;
-            comparison(scope.purpose, &cited).map_err(|_| Denied)?;
+            result
+                .resolve(item.row.run_id, Some(&item.draft.refs()))
+                .map_err(|_| Denied)?;
         }
         Ok(result)
     }
@@ -197,37 +185,55 @@ impl Snapshot {
             .collect()
     }
 
+    fn resolve(&self, run: Uuid, refs: Option<&[SourceRef]>) -> Result<Resolved<'_>, ErrorCode> {
+        if self.purpose == Purpose::ClientOperations {
+            return self.resolve_report(run, refs);
+        }
+        let sources = match refs {
+            Some(refs) => self.cited(run, refs).ok_or(Denied)?,
+            None => self
+                .materials
+                .iter()
+                .filter(|m| m.run_id == run && m.newest)
+                .collect(),
+        };
+        if sources.is_empty() || !sources.iter().all(|m| valid_memo(m)) {
+            return Err(Denied);
+        }
+        Ok(Resolved {
+            sources,
+            comparison: None,
+            unit_cost: None,
+        })
+    }
+
     pub(super) fn read(&self, scope: WorkScope) -> Result<Value, ErrorCode> {
-        let current: Vec<_> = self
-            .materials
-            .iter()
-            .filter(|m| {
-                m.run_id == self.latest && (self.purpose != Purpose::Acquisition || m.newest)
-            })
-            .collect();
+        let current = self.resolve(self.latest, None)?;
         let mut drafts = Vec::new();
         for item in &self.saved {
             let row = &item.row;
-            let sources = self.cited(row.run_id, &item.draft.refs()).ok_or(Denied)?;
-            drafts.push(json!({
+            let cited = self.resolve(row.run_id, Some(&item.draft.refs()))?;
+            let mut draft = json!({
                 "artifact_id":row.artifact_id,"revision":row.revision,"draft":row.content,
-                "cited_sources":sources.iter().map(|m|&m.evidence).collect::<Vec<_>>(),
-                "cited_content":sources.iter().map(|m|&m.content).collect::<Vec<_>>(),
-                "comparison":comparison(self.purpose,&sources)?
-            }));
+                "cited_sources":cited.sources.iter().map(|m|&m.evidence).collect::<Vec<_>>(),
+                "cited_content":cited.sources.iter().map(|m|&m.content).collect::<Vec<_>>()
+            });
+            cited.attach(&mut draft);
+            drafts.push(draft);
         }
         let mut result = json!({
-            "operation":"read_work","scope":scope,"objective":self.objective,"sources":current,
-            "comparison":comparison(self.purpose,&current)?,"drafts":drafts,
+            "operation":"read_work","scope":scope,"objective":self.objective,"sources":current.sources,
+            "drafts":drafts,
             "can_record_action":self.can_record_action,"actions":self.actions
         });
+        current.attach(&mut result);
         if self.purpose == Purpose::Acquisition {
             // 引用可能な旧版は今回の資料組だけから選ぶ。別の実行の履歴は混ぜない。
             let previous: Vec<_> = self
                 .materials
                 .iter()
                 .filter(|m| m.run_id == self.latest && !m.newest)
-                .filter(|m| comparison(self.purpose, &[m]).is_ok())
+                .filter(|m| valid_memo(m))
                 .collect();
             result["previous_sources"] = json!(previous);
         }
@@ -285,18 +291,17 @@ impl Snapshot {
                 )
             }
         };
-        // 訂正前の資料も参照できる。異なる実行の資料をつないで比較しない。
+        // SQL は実行の新しい順。指定版が揃う最初の実行に決め、そこで明細が
+        // 欠けていても古い実行で代用しない。再送の検査には保存済みの実行を使う。
         let refs = edit.draft.refs();
-        let (run, materials) = self
+        let run = self
             .materials
             .iter()
             .filter(|m| Some(&m.evidence.source) == refs.first())
-            .find_map(|m| {
-                self.cited(m.run_id, &refs)
-                    .map(|sources| (m.run_id, sources))
-            })
+            .find(|m| self.cited(m.run_id, &refs).is_some())
+            .map(|m| m.run_id)
             .ok_or(Denied)?;
-        comparison(self.purpose, &materials)?;
+        self.resolve(run, Some(&refs))?;
         Ok((
             artifact_id,
             Revision::try_from(next).map_err(|_| Conflict)?,
