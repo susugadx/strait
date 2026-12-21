@@ -35,6 +35,7 @@ pub(super) async fn authorized(
     let action = match operation {
         Operation::ReadWork => "read_work",
         Operation::SaveDraft => "save_draft",
+        Operation::RequestResearch => "request_research",
         _ => return Ok(false),
     };
     let (name, requested_purpose) = purpose(scope.purpose)?;

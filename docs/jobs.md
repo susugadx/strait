@@ -1,6 +1,6 @@
 # 追加調査の受付と中断後の回収
 
-[Issue #5](https://github.com/susugadx/strait/issues/5) の最初の単位として、[再開の規則](data.md)を追加調査一実行・後続処理一件に適用する。[マイグレーション](../db/migrations/0003_jobs.sql)は PostgreSQL 16 を対象とする。現段階で試せるのは、隔離環境で所有者が呼ぶ内部の SQL 関数まで。
+[Issue #5](https://github.com/susugadx/strait/issues/5) の最初の単位として、[再開の規則](data.md)を追加調査一実行・後続処理一件に適用する。[マイグレーション](../db/migrations/0003_jobs.sql)は PostgreSQL 16 を対象とする。この手順は隔離環境で所有者が呼ぶ内部の SQL 関数を対象にする。営業の [Web 入口からの受付](research-request.md)では、同じ内部関数を使い、二つの許可と受付時の資料を確認する。
 
 ## 同じ依頼をもう一度受けたとき
 

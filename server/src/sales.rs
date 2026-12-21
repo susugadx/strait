@@ -1,4 +1,5 @@
-//! 架空の営業例の読取・保存。接続側で認証済みの主体・入口と strait_app 接続を用意する。
+//! 架空の営業例の読取・保存・調査受付。認証済みの主体・入口と strait_app 接続を使う。
+mod research;
 mod snapshot;
 
 use crate::access::{Write, authorized, key_used, uuid};
@@ -6,7 +7,7 @@ use strait_contract::{
     ErrorCode::{self, Conflict, Denied, Unavailable},
     Purpose, Reply, Request, Response,
 };
-use strait_policy::{Operation, Session};
+use strait_policy::{Entry, Operation, Session};
 use tokio_postgres::{Client, IsolationLevel};
 
 use snapshot::Snapshot;
@@ -17,7 +18,9 @@ pub async fn execute(
     request: &Request,
 ) -> Result<Response, ErrorCode> {
     let scope = request.scope();
-    if scope.purpose != Purpose::Sales || matches!(request, Request::RequestResearch { .. }) {
+    if scope.purpose != Purpose::Sales
+        || (matches!(request, Request::RequestResearch { .. }) && session.entry != Entry::Web)
+    {
         return Err(Denied);
     }
     // 並行する保存が先に確定したら、新しい取引でその結果だけを確認する。
@@ -35,10 +38,10 @@ pub async fn execute(
             tx.commit().await.map_err(|_| Unavailable)?;
             return Err(Denied);
         }
-        let snapshot = Snapshot::load(&tx, request).await?;
         let (reply, insert) = match request {
-            Request::ReadWork { .. } => (snapshot.read(scope), None),
+            Request::ReadWork { .. } => (Snapshot::load(&tx, request).await?.read(scope), None),
             Request::SaveDraft { request_id, .. } => {
+                let snapshot = Snapshot::load(&tx, request).await?;
                 // 保存不可なら、再送や版競合の有無も返さない。
                 if !authorized(&tx, session, scope, Operation::SaveDraft).await? {
                     tx.commit().await.map_err(|_| Unavailable)?;
@@ -56,7 +59,21 @@ pub async fn execute(
                 }
                 snapshot.prepare(request)?
             }
-            Request::RequestResearch { .. } => return Err(Denied),
+            Request::RequestResearch { request_id, .. } => {
+                if !authorized(&tx, session, scope, Operation::RequestResearch).await? {
+                    tx.commit().await.map_err(|_| Unavailable)?;
+                    return Err(Denied);
+                }
+                let run_id = research::submit(&tx, request).await?;
+                (
+                    Reply::RequestResearch {
+                        scope,
+                        request_id: *request_id,
+                        run_id,
+                    },
+                    None,
+                )
+            }
         };
         let response = Response::for_request(request, Ok(reply));
         let Response::Ok { result } = &response else {
