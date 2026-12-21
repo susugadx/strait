@@ -2,7 +2,7 @@
 use laravel::{
     Application,
     axum::{
-        self, Json,
+        self, Json, RequestExt,
         body::Bytes,
         extract::{DefaultBodyLimit, Request, State},
         http::{HeaderMap, Method, StatusCode},
@@ -48,7 +48,17 @@ async fn local_only(State(access): State<Arc<Access>>, req: Request, next: Next)
                 && exact(headers, "authorization", &access.authorization)
                 && exact(headers, "content-type", "application/json")));
     let mut reply = if trusted {
-        next.run(req).await
+        // 内側のルーターが既定上限を変更する前に、本文ストリームへ上限を適用する。
+        let result = next.run(req.with_limited_body()).await;
+        if result.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            (
+                result.status(),
+                Json(serde_json::json!({"status":"error","code":"invalid_input"})),
+            )
+                .into_response()
+        } else {
+            result
+        }
     } else {
         (
             StatusCode::FORBIDDEN,
@@ -174,8 +184,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "/assets/app.css",
             get(async || asset("web/dist/assets/app.css", "text/css")),
         )
-        .layer(DefaultBodyLimit::max(65536))
-        .layer(middleware::from_fn_with_state(access, local_only));
+        .layer(middleware::from_fn_with_state(access, local_only))
+        .layer(DefaultBodyLimit::max(65536));
     println!("{origin}");
     io::stdout().flush()?;
     axum::serve(listener, router).await?;

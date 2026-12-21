@@ -24,3 +24,4 @@ for manifest in server/Cargo.toml crates/*/Cargo.toml; do
   "$tools/cargo-deny" --config .github/deny.toml --locked --manifest-path "$manifest" \
     check advisories licenses sources
 done
+npm --prefix web run check:dependencies

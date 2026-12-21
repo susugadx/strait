@@ -1,0 +1,151 @@
+import type { ContactEvent, RecordContact, SaveDraft, Scope, Version, Work } from './contract.ts';
+
+const tokenKey = 'strait.web.bearer';
+const tokenPattern = /^[0-9a-fA-F]{64}$/;
+
+export function readToken(browser: Pick<Window, 'location' | 'history' | 'sessionStorage'>) {
+  const { pathname, search, hash } = browser.location;
+  if (hash) {
+    const candidate = /^#token=([0-9a-fA-F]{64})$/.exec(hash)?.[1] ?? null;
+    browser.history.replaceState(null, '', pathname + search);
+    try {
+      if (candidate) {
+        browser.sessionStorage.setItem(tokenKey, candidate);
+      } else {
+        browser.sessionStorage.removeItem(tokenKey);
+      }
+    } catch {
+      // 保存を禁止されたブラウザーでも、受け取ったトークンはこの画面で使える。
+    }
+    return candidate;
+  }
+
+  try {
+    const token = browser.sessionStorage.getItem(tokenKey);
+    return token && tokenPattern.test(token) ? token : null;
+  } catch {
+    return null;
+  }
+}
+
+type ErrorCode = 'invalid_input' | 'denied' | 'conflict' | 'unavailable' | 'too_large';
+export class ApiError extends Error {
+  readonly code: ErrorCode;
+
+  constructor(code: ErrorCode) {
+    super(code);
+    this.code = code;
+  }
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === 'object' && value !== null ? value as Record<string, unknown> : undefined;
+}
+
+function unavailable(): never {
+  throw new ApiError('unavailable');
+}
+
+async function post(token: string, path: '/api/context' | '/api/work' | '/api/contact', input: object, signal?: AbortSignal) {
+  const timeout = AbortSignal.timeout(15_000);
+  const response = await fetch(path, {
+    method: 'POST',
+    credentials: 'omit',
+    redirect: 'error',
+    cache: 'no-store',
+    referrerPolicy: 'no-referrer',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify(input),
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+  });
+
+  if (response.status === 401 || response.status === 403) {
+    throw new ApiError('denied');
+  }
+  if (response.status === 413) {
+    throw new ApiError('too_large');
+  }
+
+  const body = asRecord(await response.json());
+  if (body?.status === 'error') {
+    switch (body.code) {
+      case 'invalid_input':
+      case 'denied':
+      case 'conflict':
+      case 'unavailable':
+        throw new ApiError(body.code);
+    }
+  }
+
+  if (!response.ok || !body) {
+    throw new ApiError('unavailable');
+  }
+  return body;
+}
+
+const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+function isId(value: unknown): value is string {
+  return typeof value === 'string' && uuid.test(value) && value !== '00000000-0000-0000-0000-000000000000';
+}
+
+function isScope(value: unknown): value is Scope {
+  const scope = asRecord(value);
+  return scope?.purpose === 'sales' && isId(scope.business_id) && isId(scope.work_id);
+}
+
+function matchesScope(value: unknown, scope: Scope): boolean {
+  return isScope(value) && value.business_id === scope.business_id && value.work_id === scope.work_id;
+}
+
+async function resultOf(token: string, path: '/api/work' | '/api/contact', request: object, signal?: AbortSignal) {
+  const body = await post(token, path, request, signal);
+  return body.status === 'ok' ? asRecord(body.result) : unavailable();
+}
+
+export async function readScope(token: string, signal?: AbortSignal): Promise<Scope> {
+  const body = await post(token, '/api/context', {}, signal);
+  if (!isScope(body.scope)) return unavailable();
+  return body.scope;
+}
+
+export async function readWork(token: string, scope: Scope, signal?: AbortSignal): Promise<Work> {
+  const result = await resultOf(token, '/api/work', { operation: 'read_work', scope }, signal);
+  if (result?.operation !== 'read_work' || !matchesScope(result.scope, scope)) {
+    return unavailable();
+  }
+  if (!Array.isArray(result.candidates) || !Array.isArray(result.drafts) || !Array.isArray(result.metrics)) {
+    return unavailable();
+  }
+  return result as unknown as Work;
+}
+
+export async function saveDraft(token: string, request: SaveDraft): Promise<Version> {
+  const result = await resultOf(token, '/api/work', request);
+  if (result?.operation !== 'save_draft' || !matchesScope(result.scope, request.scope)
+    || result.request_id !== request.request_id || !isId(result.artifact_id)) {
+    return unavailable();
+  }
+
+  const { target } = request;
+  const revision = target.mode === 'create' ? 1 : target.revision + 1;
+  if (result.revision !== revision || (target.mode === 'revise' && result.artifact_id !== target.artifact_id)) {
+    return unavailable();
+  }
+  return { artifact_id: result.artifact_id, revision };
+}
+
+async function requestContacts(token: string, input: { operation: 'list_contacts'; scope: Scope } | RecordContact, signal?: AbortSignal) {
+  const result = await resultOf(token, '/api/contact', input, signal);
+  if (!Array.isArray(result?.events)) {
+    return unavailable();
+  }
+  return result.events as ContactEvent[];
+}
+
+export function readContacts(token: string, scope: Scope, signal?: AbortSignal) {
+  return requestContacts(token, { operation: 'list_contacts', scope }, signal);
+}
+
+export function recordContact(token: string, request: RecordContact) {
+  return requestContacts(token, request);
+}
