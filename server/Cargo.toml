@@ -1,0 +1,10 @@
+[package]
+name = "strait-server"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+publish = false
+
+[dependencies]
+laravel = { package = "laravel-rust", version = "=0.4.0", default-features = false }
