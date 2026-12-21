@@ -37,7 +37,10 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -q -f db/tests/initial_schema.sql
           psql -X -v ON_ERROR_STOP=1 -f db/migrations/0002_access.sql
           psql -X -v ON_ERROR_STOP=1 -q -f db/tests/access.sql
+          psql -X -v ON_ERROR_STOP=1 -f db/migrations/0003_jobs.sql
+          psql -X -v ON_ERROR_STOP=1 -q -f db/tests/jobs.sql
           PGHOSTADDR=127.0.0.2 PGSERVICE=unused_fixture python3 db/tests/access_concurrency.py
+          python3 -B db/tests/jobs_concurrency.py
       - name: Check formatting and test Rust packages
         shell: bash
         run: |
