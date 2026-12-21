@@ -69,6 +69,7 @@ jobs:
           python3 -B tests/local/sales.py server/target/debug
           python3 -B tests/local/folio.py server/target/debug
           python3 -B tests/mcp/sales.py server/target/debug
+          python3 -B tests/mcp/publications.py server/target/debug
       - name: Test and build the sales desk
         working-directory: web
         run: |

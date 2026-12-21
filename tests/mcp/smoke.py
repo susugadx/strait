@@ -7,8 +7,35 @@ from pathlib import Path
 from client import McpClient, PROTOCOL_VERSION, expect, tool_response
 
 
+LOCAL_PURPOSES = ("sales", "acquisition", "client_operations")
+DENIED = {"status": "error", "code": "denied"}
+
+
 def expect_rpc_error(reply, code):
     expect(reply.get("error", {}).get("code") == code, "Unexpected MCP protocol error")
+
+
+def check_tool_list(client):
+    tools = client.list_tools()
+    expect(len(tools) == 1 and tools[0].get("name") == "read_work", "Unexpected MCP tools")
+    expect(tools[0].get("annotations", {}).get("readOnlyHint") is True, "Read-only hint missing")
+    fields = tools[0]["inputSchema"]["properties"]["scope"]["properties"]
+    expect(fields["purpose"]["enum"] == list(LOCAL_PURPOSES), "Unexpected local purposes")
+
+
+def check_scope_denials(client, scope):
+    absent_id = "00000000-0000-4000-8000-ffffffffffff"
+    for purpose in (*LOCAL_PURPOSES, "exploration"):
+        if purpose != scope["purpose"]:
+            expect(client.read_work({**scope, "purpose": purpose}) == DENIED, "Other purpose allowed")
+    expect(
+        client.read_work({**scope, "work_id": absent_id}) == DENIED,
+        "Unknown work returned a different outcome",
+    )
+    expect(
+        client.read_work({**scope, "business_id": absent_id}) == DENIED,
+        "Read outside the selected business returned a different outcome",
+    )
 
 
 def read_saved_work(client, scope):
@@ -37,11 +64,7 @@ def check_stdio(client, scope):
         expect_rpc_error(client.request("tools/list"), -32002)
     init = client.initialize()
     expect(init.get("serverInfo", {}).get("name") == "strait-mcp", "Unexpected MCP server")
-    tools = client.list_tools()
-    expect(len(tools) == 1 and tools[0].get("name") == "read_work", "Unexpected MCP tools")
-    expect(tools[0].get("annotations", {}).get("readOnlyHint") is True, "Read-only hint missing")
-    fields = tools[0]["inputSchema"]["properties"]["scope"]["properties"]
-    expect(fields["purpose"]["enum"] == ["sales"], "Unexpected local purpose")
+    check_tool_list(client)
 
     saved_work = read_saved_work(client, scope)
 
@@ -91,18 +114,7 @@ def check_stdio(client, scope):
         "MCP discarded a duplicate scope key",
     )
 
-    absent_id = "00000000-0000-4000-8000-ffffffffffff"
-    denied = {"status": "error", "code": "denied"}
-    for purpose in ("acquisition", "client_operations", "exploration"):
-        expect(client.read_work({**scope, "purpose": purpose}) == denied, "Other purpose allowed")
-    expect(
-        client.read_work({**scope, "work_id": absent_id}) == denied,
-        "Unknown work returned a different outcome",
-    )
-    expect(
-        client.read_work({**scope, "business_id": absent_id}) == denied,
-        "Read outside the selected business returned a different outcome",
-    )
+    check_scope_denials(client, scope)
     expect(read_saved_work(client, scope) == saved_work, "Read or rejected calls changed saved work")
 
 
