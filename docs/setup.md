@@ -42,6 +42,12 @@ for manifest in server/Cargo.toml crates/*/Cargo.toml; do
 done
 ```
 
+[日次の分析と評価](analysis.md)は Python 3.12 の標準ライブラリを使います。リポジトリのルートで次を実行します。
+
+```sh
+(cd analysis && python3.12 -B -m unittest discover -s tests -v)
+```
+
 ## 公開前に確認する
 
 Linux x86_64 のクリーンなチェックアウトで、リポジトリのルートから次を実行します。Bash、curl、tar、sha256sum、上記の Rust と Node.js 22.20.0、npm を用意します。[Web の依存検査](web.md#公開前の依存検査)も含みます。

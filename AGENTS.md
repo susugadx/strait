@@ -41,6 +41,8 @@ git check-ignore -v -- .env.local data/sample.csv secrets/example.key backups/te
 
 ## サーバーの検査
 
+[日次分析](docs/analysis.md)を変更したら、Python 3.12 で `analysis` に移動し `python3.12 -B -m unittest discover -s tests -v` を実行する。発行後の訂正を訓練入力に混ぜず、基準と候補を同じ実測日で評価する。
+
 [明細取込](docs/intake.md)を変更するときは、同版再送、到着順の逆転、単位変更と保留、正常な行との混在、訂正前の引用先を確認する。取込ライブラリ内の判定と、認可・永続化・利用側への反映は区別する。
 
 共通の認可と下書き保存、集客・顧客運用に関係する変更では、0005 の次に [0006 と専用試験](docs/folio.md) を実行する。営業も含む3業務で HTTP の保存、同時再送、訂正した資料と過去の引用、権限の撤回を確認する。
