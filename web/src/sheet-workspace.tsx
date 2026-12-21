@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { reviewTime } from './actions.ts';
+import { ReportExport } from './report-export.tsx';
 import { ActionDesk, ActionSummary, useActionEditor } from './action-desk.tsx';
 import { draftLabel, isLatest, sameVersion, validText } from './model.ts';
 import { ReferenceDetails } from './references.tsx';
@@ -269,6 +270,8 @@ export function SheetWorkspace({ work, ...connection }: Connection & { work: She
           {saved && <ActionDesk saved={saved} work={work} editor={actionEditor} frozen={frozen} submit={submit}
             now={now} clearNotice={clearNotice} message={actionNotice && message} />}
         </section>
+        {!frozen && saved && kind === 'report' && <ReportExport key={key} token={connection.token}
+          work={work} saved={saved} frozen={frozen} refresh={refresh} />}
       </div>
     </div>}
   </Shell>;

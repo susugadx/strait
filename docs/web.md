@@ -64,11 +64,14 @@ python3 -B tests/browser/demo.py server/target/debug
 python3 -B tests/browser/sales.py server/target/debug
 python3 -B tests/browser/publications.py server/target/debug
 python3 -B tests/browser/actions.py server/target/debug
+python3 -B tests/browser/exports.py server/target/debug
 ```
 
 [試験](../tests/browser/sales.py)は隔離 DB を用意し、[ブラウザー操作](../tests/browser/sales.mjs)の途中で専用 MCP に引き継ぐ。1440 px と 375 px の Chromium で確認する。保存と接触記録の確定後に応答だけを遮断し、同じ要求の再送、履歴、訂正、再起動、撤回、画面からの外部リクエストがないことを確認する。
 
 [集客と報告の試験](../tests/browser/publications.py)では、[ブラウザーで入力](../tests/browser/publications.mjs)した原稿を専用 MCP と照合する。1440 px で応答を失った保存を再試行し、訂正後は 375 px で再開する。公開・外部送信を行わず、引用した出典、元記事、旧版・改訂版と撤回後の非表示を確認する。
+
+[比較データの保存](report-export.md)は[専用試験](../tests/browser/exports.py)で保存済みの引用を専用 MCP と照合し、全件と選択した範囲、訂正前後、0件と未取得の表示を確かめる。[ブラウザー](../tests/browser/exports.mjs)から実際にダウンロードした CSV と PNG、処理中の版切替、閲覧撤回時の中止も検査する。
 
 [施策の試験](../tests/browser/actions.py)は[狭幅の画面](../tests/browser/actions.mjs)で保留から手動の実施に進み、再送、改訂、見送りと権限撤回を確認する。専用 MCP で同じ履歴を読み、追記が Web に限られることも照合する。
 
