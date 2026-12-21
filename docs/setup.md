@@ -1,6 +1,6 @@
 # サーバーの起動と検査
 
-現段階では Laravel Rust の API プロセスを起動して `GET /health` を確認できます。ワーカーは別の起動コマンドからキューの未実装を通知します。Web 画面、認証、業務処理と永続化は開発課題で追跡しています。 [初版の受入 Issue #1](https://github.com/susugadx/strait/issues/1)
+Laravel Rust の API プロセスで `GET /health` を確認できます。ワーカーは別の起動コマンドからキューの未実装を通知します。隔離 DB を使う [営業の HTTP 試験](sales.md)は専用の起動手順があります。実認証や外部接続の受入は [Issue #1](https://github.com/susugadx/strait/issues/1) で追跡しています。
 
 ## 必要な環境
 

@@ -41,6 +41,8 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -q -f db/tests/jobs.sql
           psql -X -v ON_ERROR_STOP=1 -f db/migrations/0004_candidate_evidence.sql
           psql -X -v ON_ERROR_STOP=1 -q -f db/tests/candidate_evidence.sql
+          psql -X -v ON_ERROR_STOP=1 -f db/migrations/0005_sales.sql
+          psql -X -v ON_ERROR_STOP=1 -q -f db/tests/sales.sql
           PGHOSTADDR=127.0.0.2 PGSERVICE=unused_fixture python3 db/tests/access_concurrency.py
           python3 -B db/tests/candidate_resume.py
           python3 -B db/tests/jobs_concurrency.py
@@ -52,3 +54,10 @@ jobs:
             cargo fmt --manifest-path "$manifest" --all --check
             cargo test --locked --manifest-path "$manifest"
           done
+      - name: Test sales over local HTTP and PostgreSQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          cargo build --locked --manifest-path server/Cargo.toml --bins
+          python3 -B tests/local/sales.py server/target/debug
