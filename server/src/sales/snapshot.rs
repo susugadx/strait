@@ -56,7 +56,7 @@ fn permitted(source: &Evidence) -> bool {
 fn citations<'a>(
     recipients: &'a [Recipient],
     draft: &DraftContent,
-) -> Result<(Uuid, Vec<&'a Evidence>), ErrorCode> {
+) -> Result<(&'a Recipient, Vec<&'a Evidence>), ErrorCode> {
     let recipient = recipients
         .iter()
         .find(|r| r.candidate.candidate_id == draft.candidate_id)
@@ -75,7 +75,7 @@ fn citations<'a>(
                 .ok_or(Denied)?,
         );
     }
-    Ok((recipient.run_id, cited))
+    Ok((recipient, cited))
 }
 
 impl Snapshot {
@@ -196,8 +196,12 @@ impl Snapshot {
             }
             (saved.artifact_id, saved.revision, None)
         } else {
-            let (run, _) = citations(&self.recipients, draft)?;
+            let (recipient, _) = citations(&self.recipients, draft)?;
             let (artifact, next) = match target {
+                // 過去の下書きのために復元した候補は、新しい原稿の宛先にしない。
+                DraftTarget::Create {} if !recipient.candidate.in_comparison => {
+                    return Err(ErrorCode::Conflict);
+                }
                 DraftTarget::Create {} => (
                     Id::try_from(Uuid::new_v4().to_string()).map_err(|_| Unavailable)?,
                     1,
@@ -229,7 +233,7 @@ impl Snapshot {
             (
                 artifact,
                 Revision::try_from(next).map_err(|_| Denied)?,
-                Some(run),
+                Some(recipient.run_id),
             )
         };
         Ok((

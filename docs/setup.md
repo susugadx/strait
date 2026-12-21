@@ -44,7 +44,7 @@ done
 
 ## 公開前に確認する
 
-Linux x86_64 のクリーンなチェックアウトで、リポジトリのルートから次を実行します。Bash、curl、tar、sha256sum と上記の Rust が必要です。
+Linux x86_64 のクリーンなチェックアウトで、リポジトリのルートから次を実行します。Bash、curl、tar、sha256sum、上記の Rust と Node.js 22.20.0、npm を用意します。[Web の依存検査](web.md#公開前の依存検査)も含みます。
 
 ```sh
 bash .github/check-publication.sh

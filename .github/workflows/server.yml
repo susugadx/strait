@@ -18,7 +18,11 @@ jobs:
           persist-credentials: false
       - name: Show Rust toolchain
         run: rustup show
-      - name: Check secrets and Rust dependencies
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22.20.0'
+          package-manager-cache: false
+      - name: Check secrets and Rust and Web dependencies
         run: bash .github/check-publication.sh
       - name: Test database migrations
         shell: bash
@@ -62,3 +66,9 @@ jobs:
           cargo build --locked --manifest-path server/Cargo.toml --bins
           python3 -B tests/local/sales.py server/target/debug
           python3 -B tests/mcp/sales.py server/target/debug
+      - name: Test and build the sales desk
+        working-directory: web
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm test
+          npm run build

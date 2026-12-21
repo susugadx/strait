@@ -38,6 +38,11 @@ def test_sales(lab):
 
     with lab.http():
         assert lab.post("context", {}) == {"scope": SCOPE}
+        assert lab.post("context", b"{}".ljust(65536)) == {"scope": SCOPE}
+        large = json.dumps(SAVE).encode().ljust(65537)
+        assert lab.post("work", large, 403, Authorization="") == DENIED
+        for path in ("context", "work", "contact"):
+            assert lab.post(path, large, 413) == {"status": "error", "code": "invalid_input"}
         assert lab.post("context", b" { }\n") == {"scope": SCOPE}
         for bad in (b'{"extra":0}', b"[]", b"{}{}"):
             assert lab.post("context", bad)["code"] == "invalid_input"
@@ -80,6 +85,9 @@ def test_sales(lab):
         assert first["name"] == second["name"] and first["candidate_id"] != second["candidate_id"]
         assert first["evidence"][0]["source"]["revision"] == 2
         assert original == {**blue, "in_comparison": False}
+        # 旧画面から保存済みの宛先へ新規作成はできない。確定済みの再送と改訂は可能。
+        assert lab.post("work", {**SAVE, "request_id": uid(94)}) == CONFLICT
+        assert result(lab.post("work", READ)) == after
         draft, = after["drafts"]
         assert draft["draft"] == SAVE["draft"] and draft["cited_sources"] == blue["evidence"]
         assert result(lab.post("work", SAVE)) == saved
