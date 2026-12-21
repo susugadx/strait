@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { readScope, readWork, saveDraft } from '../src/api.ts';
+import { isDue, lastAction } from '../src/actions.ts';
 import { buildDraft, countLabel, editorKey, resolveSheet, sourceRefs, versionRef } from '../src/sheet.ts';
 
 function fixture(name) {
@@ -201,4 +202,82 @@ test('保存結果の仕事と目的を照合し、権限拒否時の詳細を�
   await assert.rejects(saveDraft(token, request), { code: 'unavailable' });
   await assert.rejects(saveDraft(token, request), { code: 'denied', message: 'denied' });
   assert.deepEqual(await saveDraft(token, request), other);
+});
+
+const hold = {
+  ...articleId, action_id: '00000000-0000-4000-8000-000000000071', disposition: 'deferred', note: '確認待ち',
+  recorded_at: '2026-12-20T00:00:00.123456Z', performed_at: null, review_at: '2026-12-20T09:00:00+09:00', implementation_id: null,
+};
+const done = {
+  ...hold, disposition: 'accepted', note: '手動で実施', implementation_id: '00000000-0000-4000-8000-000000000081',
+  performed_at: '2026-12-20T00:00:00.123455Z', review_at: '2026-12-27T00:00:00Z',
+};
+const skipped = { ...hold, disposition: 'rejected', note: '見送り', review_at: null };
+
+test('旧応答では施策の追記不可。権限と履歴の片方だけ、または型が異なる応答を拒否', async t => {
+  const result = work(operations, observations('after'), [saved(other, report, observations('after'), both)], both);
+  mockRead(t, result);
+  const old = await readWork(token, operations);
+  assert.equal(old.canRecordAction, false);
+  assert.deepEqual(old.drafts[0].actions, []);
+  const denied = () => assert.rejects(readWork(token, operations), { code: 'unavailable' });
+  result.can_record_action = true;
+  await denied();
+  delete result.can_record_action;
+  result.actions = [{ ...hold, ...other }];
+  await denied();
+  result.can_record_action = 'true';
+  await denied();
+  result.can_record_action = false;
+  const view = await readWork(token, operations);
+  assert.equal(view.canRecordAction, false);
+  assert.deepEqual(view.drafts[0].actions, [result.actions]);
+  result.actions = null;
+  await denied();
+});
+
+test('同一時刻でも受付順で施策をまとめ、版ごとに最新の判断の期日だけを判定', async t => {
+  const second = { ...articleId, revision: 2 };
+  const drafts = [articleId, second, other].map(id => saved(id, article, memo(1)));
+  const another = { ...hold, action_id: crypto.randomUUID() };
+  const later = { ...skipped, ...second, action_id: crypto.randomUUID() };
+  const result = {
+    ...work(acquisition, memo(1), drafts), can_record_action: true,
+    actions: [hold, another, later, done],
+  };
+  mockRead(t, result);
+  const sheet = await readWork(token, acquisition);
+  assert.equal(sheet.canRecordAction, true);
+  const [first, revised, separate] = sheet.drafts;
+  assert.deepEqual(first.actions, [[hold, done], [another]]);
+  assert.deepEqual(revised.actions, [[later]]);
+  assert.deepEqual(separate.actions, []);
+  assert.deepEqual(lastAction(first.actions[0]), done);
+  const now = Date.parse(hold.review_at);
+  assert.equal(isDue(first.actions[0], now), false);
+  assert.equal(isDue(first.actions[0], Date.parse(done.review_at)), true);
+  assert.equal(isDue(first.actions[1], now - 1), false);
+  assert.equal(isDue(first.actions[1], now), true);
+  assert.equal(isDue(revised.actions[0], now), false);
+});
+
+test('存在しない版、施策の版違い、終端後の追記、判断と時刻の不整合を読取で拒否', async t => {
+  const drafts = [articleId, other].map(id => saved(id, article, memo(1)));
+  const result = { ...work(acquisition, memo(1), drafts), can_record_action: true, actions: [hold, skipped] };
+  mockRead(t, result);
+  assert.deepEqual((await readWork(token, acquisition)).drafts[0].actions, [[hold, skipped]]);
+  for (const events of [
+    [hold, { ...done, ...other }], [hold, hold], [done, hold], [skipped, done], [hold, skipped, done],
+    [{ ...hold, revision: 2 }], [{ ...hold, action_id: 'unknown' }], [{ ...hold, disposition: 'other' }],
+    [{ ...hold, extra: '架空の非公開値' }], [{ ...hold, note: '　' }], [{ ...hold, review_at: '2026-02-29T00:00:00Z' }],
+    [{ ...hold, review_at: '2026-01-01T00:00:00.0000001Z' }], [{ ...hold, review_at: '2026-01-01T00:00:00-00:00' }],
+    [{ ...hold, review_at: '2026-01-01T00:00:00+14:01' }], [{ ...hold, review_at: '0000-01-01T00:00:00Z' }],
+    [{ ...hold, review_at: '0001-01-01T00:00:00+09:00' }], [{ ...hold, review_at: '9999-12-31T23:59:59-01:00' }],
+    [{ ...hold, review_at: null }], [{ ...hold, performed_at: done.performed_at }], [{ ...done, implementation_id: null }],
+    [{ ...done, performed_at: '2026-12-20T00:00:00.123457Z' }], [{ ...done, review_at: done.performed_at }],
+    [{ ...skipped, review_at: hold.review_at }], [{ ...skipped, implementation_id: done.implementation_id }],
+  ]) {
+    result.actions = events;
+    await assert.rejects(readWork(token, acquisition), { code: 'unavailable' });
+  }
 });

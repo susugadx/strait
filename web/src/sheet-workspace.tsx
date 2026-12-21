@@ -1,4 +1,6 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
+import { reviewTime } from './actions.ts';
+import { ActionDesk, ActionSummary, useActionEditor } from './action-desk.tsx';
 import { draftLabel, isLatest, sameVersion, validText } from './model.ts';
 import { ReferenceDetails } from './references.tsx';
 import {
@@ -18,6 +20,42 @@ function label(kind: Kind, field: Field) {
   return field === 'body' ? bodyLabels[kind] : labels[field];
 }
 
+// 一覧と選択中の履歴で同じ時刻を使う。表示の更新にサーバーへの再照会は不要。
+function useReviewTime(work: SheetWork) {
+  const [tick, refresh] = useState(0);
+  const now = Date.now();
+  let hasDeadline = false;
+  let next = Infinity;
+  for (const draft of work.drafts) {
+    for (const history of draft.actions) {
+      const due = reviewTime(history);
+      if (!Number.isFinite(due)) continue;
+      hasDeadline = true;
+      if (due > now && due < next) next = due;
+    }
+  }
+  useEffect(() => {
+    // スリープや時計の変更中にはタイマーと現地時刻がずれることがある。
+    const resume = () => {
+      if (!document.hidden) refresh(tick => tick + 1);
+    };
+    document.addEventListener('visibilitychange', resume);
+    window.addEventListener('focus', resume);
+    return () => {
+      document.removeEventListener('visibilitychange', resume);
+      window.removeEventListener('focus', resume);
+    };
+  }, []);
+  useEffect(() => {
+    if (!hasDeadline || document.hidden) return;
+    // 直近の期日を優先し、すべて到来済みでも時計の巻き戻しを確認する。
+    const delay = Math.min(60_000, Math.max(0, next - Date.now()));
+    const timer = window.setTimeout(() => refresh(value => value + 1), delay);
+    return () => window.clearTimeout(timer);
+  }, [hasDeadline, next, now, tick]);
+  return now;
+}
+
 export function SheetWorkspace({ work, ...connection }: Connection & { work: SheetWork }) {
   const { activity } = connection;
   const acquisition = work.scope.purpose === 'acquisition';
@@ -28,6 +66,8 @@ export function SheetWorkspace({ work, ...connection }: Connection & { work: She
   const [edits, setEdits] = useState<Record<string, Edit | undefined>>({});
   const [validation, setValidation] = useState(false);
   const key = editorKey(selection);
+  const actionEditor = useActionEditor(key);
+  const now = useReviewTime(work);
   const edit = edits[key];
   const sheet = resolveSheet(work, selection, edit);
   const { saved, kind, article, original, available } = sheet;
@@ -35,14 +75,16 @@ export function SheetWorkspace({ work, ...connection }: Connection & { work: She
   const refs = archived ? original : sheet.references;
   const latest = !!refs && sameSources(sourceRefs(refs), work.latest.evidence);
   const originalRefs = !!refs && !!original && sameSources(sourceRefs(refs), original.evidence);
-  const { frozen, message, submit, refresh, clearNotice } = useSubmission(connection, version => {
+  const { frozen, message, actionNotice, submit, refresh, clearNotice } = useSubmission(connection, version => {
     setEdits(all => ({ ...all, [key]: undefined }));
+    actionEditor.close();
     setSelection(version);
     setValidation(false);
-  });
+  }, actionEditor.discard, work.canRecordAction);
 
   function choose(next: Selection) {
     if (frozen) return;
+    actionEditor.close();
     setSelection(next);
     setValidation(false);
     clearNotice();
@@ -154,7 +196,7 @@ export function SheetWorkspace({ work, ...connection }: Connection & { work: She
             </div>
             {saved && <span className="pill">{archived ? '以前の版' : '保存済み'} · 第 {saved.revision} 版</span>}
           </div>
-          {message}
+          {(!actionNotice || !saved) && message}
           {!available ? <p className="empty editor-empty">選んだ版を確認できません。保存済みの一覧から選び直してください。</p>
             : <div className="editor-body">
               {article && <div className="basis-card" data-testid="mentioned-article" data-artifact-id={article.artifact_id}
@@ -215,6 +257,7 @@ export function SheetWorkspace({ work, ...connection }: Connection & { work: She
                     <strong>{kinds[kindOf(item.draft)]} · {draftLabel(item, work.drafts)}</strong>
                     <small className="draft-preview">{'headline' in item.draft ? item.draft.headline : item.draft.body}</small>
                     <small>{isLatest(item, work.drafts) ? '最新の保存版' : '以前の保存版'}{edits[editorKey(item)] && ' · 未保存の入力あり'}</small>
+                    <ActionSummary saved={item} now={now} />
                   </span>
                   <span className="pill">第 {item.revision} 版</span>
                 </button>
@@ -223,6 +266,8 @@ export function SheetWorkspace({ work, ...connection }: Connection & { work: She
           <button className="button secondary" data-testid="new-draft" disabled={frozen} onClick={() => choose('new')}>
             ＋ {acquisition ? '新しい記事' : '新しい報告'}{edits.new && '（編集中）'}
           </button>
+          {saved && <ActionDesk saved={saved} work={work} editor={actionEditor} frozen={frozen} submit={submit}
+            now={now} clearNotice={clearNotice} message={actionNotice && message} />}
         </section>
       </div>
     </div>}

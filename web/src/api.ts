@@ -2,6 +2,7 @@ import type { ContactEvent, RecordContact, SaveDraft, Scope, Version, Work } fro
 import { isId } from './contract.ts';
 import type { SheetPurpose, SheetSave, SheetWork } from './sheet.ts';
 import { parseSheet } from './read-sheet.ts';
+import type { RecordAction } from './actions.ts';
 
 const tokenKey = 'strait.web.bearer';
 const tokenPattern = /^[0-9a-fA-F]{64}$/;
@@ -49,7 +50,9 @@ function unavailable(): never {
   throw new ApiError('unavailable');
 }
 
-async function post(token: string, path: '/api/context' | '/api/work' | '/api/contact', input: object, signal?: AbortSignal) {
+type OperationPath = '/api/work' | '/api/contact' | '/api/action';
+
+async function post(token: string, path: '/api/context' | OperationPath, input: object, signal?: AbortSignal) {
   const timeout = AbortSignal.timeout(15_000);
   const response = await fetch(path, {
     method: 'POST',
@@ -99,7 +102,7 @@ function matchesScope(value: unknown, scope: DeskScope): boolean {
     && value.business_id === scope.business_id && value.work_id === scope.work_id;
 }
 
-async function resultOf(token: string, path: '/api/work' | '/api/contact', request: object, signal?: AbortSignal) {
+async function resultOf(token: string, path: OperationPath, request: object, signal?: AbortSignal) {
   const body = await post(token, path, request, signal);
   return body.status === 'ok' ? asRecord(body.result) : unavailable();
 }
@@ -154,4 +157,13 @@ export function readContacts(token: string, scope: Scope, signal?: AbortSignal) 
 
 export function recordContact(token: string, request: RecordContact) {
   return requestContacts(token, request);
+}
+
+export async function recordAction(token: string, request: RecordAction) {
+  const result = await resultOf(token, '/api/action', request);
+  if (result?.operation !== 'record_action' || !matchesScope(result.scope, request.scope)
+    || result.request_id !== request.request_id || result.action_id !== request.action_id
+    || result.artifact_id !== request.artifact_id || result.revision !== request.revision) {
+    return unavailable();
+  }
 }
