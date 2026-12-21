@@ -46,7 +46,8 @@ class Lab:
     def __init__(self, directory, binaries):
         self.path = Path(binaries).resolve()
         self.pg = {"PATH": os.environ["PATH"], "PGHOST": directory, "PGPORT": "5432",
-                   "PGDATABASE": "strait_lab", "PGCLIENTENCODING": "UTF8", "LC_ALL": "C"}
+                   "PGDATABASE": "strait_lab", "PGUSER": "strait_lab_owner",
+                   "PGCLIENTENCODING": "UTF8", "LC_ALL": "C"}
         self.scope = {"STRAIT_SOCKET": directory, "STRAIT_BUSINESS_ID": SCOPE["business_id"],
                       "STRAIT_WORK_ID": SCOPE["work_id"]}
         self.mcp_env = {**self.scope, "STRAIT_MCP_ACTOR": uid(27)}
@@ -118,18 +119,24 @@ class Lab:
 
 
 @contextmanager
-def laboratory(binaries, before_sales=None):
+def empty_cluster(binaries):
     with TemporaryDirectory(prefix="strait-local-", dir="/tmp") as directory:
         lab = Lab(directory, binaries)
         data = directory + "/cluster"
-        run(["initdb", "-D", data, "--locale=C", "--encoding=UTF8", "--auth-local=trust",
+        run(["initdb", "-D", data, "-U", lab.pg["PGUSER"], "--locale=C", "--encoding=UTF8", "--auth-local=trust",
              "--auth-host=reject"], env=lab.pg, check=True, stdout=PIPE)
         ctl = ["pg_ctl", "-D", data, "-w"]
         run([*ctl, "-o", f"-h '' -k {directory} -p 5432", "-l", directory + "/postgres.log",
              "start"], env=lab.pg, check=True)
         try:
             run(["createdb", "strait_lab"], env=lab.pg, check=True)
-            lab.prepare(before_sales)
             yield lab
         finally:
             run([*ctl, "-m", "fast", "stop"], env=lab.pg, check=True)
+
+
+@contextmanager
+def laboratory(binaries, before_sales=None):
+    with empty_cluster(binaries) as lab:
+        lab.prepare(before_sales)
+        yield lab
