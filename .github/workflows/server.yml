@@ -71,6 +71,7 @@ jobs:
           cargo build --locked --manifest-path server/Cargo.toml --bins
           python3 -B tests/local/sales.py server/target/debug
           python3 -B tests/local/folio.py server/target/debug
+          python3 -B tests/local/unit_cost.py server/target/debug
           python3 -B tests/local/action_store.py server/target/debug
           python3 -B tests/local/actions.py server/target/debug
           python3 -B tests/local/recovery.py server/target/debug

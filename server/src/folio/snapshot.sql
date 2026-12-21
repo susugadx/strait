@@ -6,7 +6,7 @@ WITH inputs AS (
 ), latest AS (
     SELECT run_id FROM inputs ORDER BY recorded_at DESC,run_id DESC LIMIT 1
 ), materials AS (
-    SELECT r.run_id, s.source_id, s.revision,
+    SELECT r.run_id, r.recorded_at, s.source_id, s.revision,
            jsonb_build_object(
                'source',jsonb_build_object('source_id',s.source_id,'revision',s.revision),
                'acquired_at',s.retrieved_at::timestamptz,'published_at',s.published_at::timestamptz,
@@ -40,7 +40,8 @@ WITH inputs AS (
 )
 SELECT w.objective,latest.run_id,
        to_jsonb(ARRAY(SELECT jsonb_build_object('run_id',m.run_id,'newest',m.newest,'evidence',m.evidence,'content',m.content)
-                      FROM materials m ORDER BY m.period_start,m.source_id,m.revision)) AS materials,
+                      FROM materials m
+                      ORDER BY m.recorded_at DESC,m.run_id DESC,m.period_start,m.source_id,m.revision)) AS materials,
        to_jsonb(ARRAY(SELECT to_jsonb(d) FROM drafts d ORDER BY d.artifact_id,d.revision)) AS drafts,
        strait_lab.may_record_action() AS can_record_action,
        to_jsonb(ARRAY(SELECT jsonb_build_object(
