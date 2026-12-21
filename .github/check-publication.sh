@@ -20,5 +20,7 @@ curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 \
 echo "f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c  $tools/deny.tgz" | sha256sum --check
 tar -xzOf "$tools/deny.tgz" cargo-deny-0.22.3-x86_64-unknown-linux-musl/cargo-deny > "$tools/cargo-deny"
 chmod 700 "$tools/cargo-deny"
-"$tools/cargo-deny" --config .github/deny.toml --locked --manifest-path server/Cargo.toml \
-  check advisories licenses sources
+for manifest in server/Cargo.toml crates/*/Cargo.toml; do
+  "$tools/cargo-deny" --config .github/deny.toml --locked --manifest-path "$manifest" \
+    check advisories licenses sources
+done

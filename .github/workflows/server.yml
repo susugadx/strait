@@ -18,10 +18,8 @@ jobs:
           persist-credentials: false
       - name: Show Rust toolchain
         run: rustup show
-      - name: Check secrets and server dependencies
+      - name: Check secrets and Rust dependencies
         run: bash .github/check-publication.sh
-      - name: Check Rust formatting
-        run: cargo fmt --manifest-path server/Cargo.toml --all --check
       - name: Test database migrations
         shell: bash
         run: |
@@ -35,5 +33,11 @@ jobs:
           trap 'pg_ctl -m fast -w stop' EXIT
           psql -X -v ON_ERROR_STOP=1 -f db/migrations/0001_initial.sql
           psql -X -v ON_ERROR_STOP=1 -q -f db/tests/initial_schema.sql
-      - name: Test server
-        run: cargo test --locked --manifest-path server/Cargo.toml
+      - name: Check formatting and test Rust packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          for manifest in server/Cargo.toml crates/*/Cargo.toml; do
+            cargo fmt --manifest-path "$manifest" --all --check
+            cargo test --locked --manifest-path "$manifest"
+          done
