@@ -71,6 +71,11 @@ def run(lab, purpose):
         revised = client.read_work(scope)
         assert revised == lab.post("work", read)
         current_sources = revised["result"]["sources"]
+        if purpose == "acquisition":
+            assert work["previous_sources"] == []
+            assert revised["result"]["previous_sources"] == sources
+        else:
+            assert "previous_sources" not in revised["result"]
         assert current_sources[:-1] == sources[:-1]
         previous_source = sources[-1]["evidence"]["source"]
         assert previous_source["revision"] == 1

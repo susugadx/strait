@@ -1,0 +1,96 @@
+import { useLayoutEffect, useRef, useState } from 'react';
+import { ApiError, recordContact, saveDraft } from './api.ts';
+import type { Change, Version } from './contract.ts';
+import type { SheetSave } from './sheet.ts';
+
+export interface Connection {
+  token: string;
+  activity: 'refreshing' | 'unavailable' | undefined;
+  reload: () => Promise<unknown>;
+}
+
+type Write = Change | SheetSave;
+type Notice = { text: string; error: boolean };
+
+// 保存と手動の再取得を直列化する。結果不明時に送れるのは元の要求だけ。
+export function useSubmission({ token, activity, reload }: Connection, onSaved: (version: Version) => void, onContact?: () => void) {
+  const inFlight = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const [retry, setRetry] = useState<Write | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
+
+  const resumeAt = useRef<'refresh' | 'editor' | null>(null);
+
+  // 読取中は内容を隠す。許可を再確認して操作できる状態になったときだけ位置を戻す。
+  useLayoutEffect(() => {
+    if (busy || activity || !resumeAt.current) return;
+    const target = document.getElementById(resumeAt.current);
+    resumeAt.current = null;
+    if (document.activeElement === document.body) target?.focus();
+  }, [busy, activity]);
+
+  async function refresh() {
+    if (inFlight.current || retry || activity === 'refreshing') return;
+    inFlight.current = true;
+    setBusy(true);
+    setNotice(null);
+    resumeAt.current = 'refresh';
+    try {
+      await reload();
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+  }
+
+  async function submit(change: Write) {
+    if (inFlight.current || activity || (retry && retry !== change)) return;
+    inFlight.current = true;
+    setBusy(true);
+    setNotice(null);
+    try {
+      try {
+        if (change.operation === 'save_draft') {
+          const version = await saveDraft(token, change);
+          onSaved(version);
+          setNotice({ text: `下書きを保存しました · 第 ${version.revision} 版`, error: false });
+        } else {
+          await recordContact(token, change);
+          onContact?.();
+          setNotice({ text: '接触結果を記録しました', error: false });
+        }
+        setRetry(null);
+      } catch (error) {
+        if (!(error instanceof ApiError) || error.code === 'unavailable') {
+          setRetry(change);
+          setNotice({ text: '保存結果を確認できません。同じ内容で再試行できます。', error: true });
+          return;
+        }
+        setRetry(null);
+        const text = {
+          too_large: '入力が長すぎます。内容を短くして保存してください。',
+          invalid_input: '入力を保存できませんでした。内容を確認してください。',
+          conflict: '仕事が更新されています。最新の情報を読み込んでから編集してください。',
+          denied: 'この操作は許可されていません。保存版と履歴を確認してください。',
+        }[error.code];
+        setNotice({ text, error: true });
+        if (error.code !== 'denied') return;
+      }
+      resumeAt.current = 'editor';
+      // 書込と閲覧は別の許可。書込の成功後と拒否後には必ず閲覧可否を再確認。
+      await reload();
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+  }
+
+  const message = notice && <div className={notice.error ? 'notice error' : 'notice'} role={notice.error ? 'alert' : 'status'}>
+    {notice.text}
+    {retry && <button className="button secondary" type="button" disabled={busy} onClick={() => void submit(retry)}>
+      同じ内容で再試行
+    </button>}
+  </div>;
+
+  return { submit, refresh, frozen: busy || !!retry || !!activity, message, clearNotice: () => setNotice(null) };
+}

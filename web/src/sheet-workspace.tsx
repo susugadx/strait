@@ -1,0 +1,230 @@
+import { useState, type FormEvent } from 'react';
+import { draftLabel, isLatest, sameVersion, validText } from './model.ts';
+import { ReferenceDetails } from './references.tsx';
+import {
+  buildDraft, editorKey, fields, fieldText, kindOf, kinds, memoKey, resolveSheet, sameSources, selectMemos, sourceRefs, versionRef,
+  type Edit, type Field, type Kind, type References, type Selection, type SheetWork,
+} from './sheet.ts';
+import { useSubmission, type Connection } from './submission.tsx';
+import { goToSection, Shell } from './workspace.tsx';
+
+const labels = {
+  theme: 'テーマ', rationale: 'テーマの選定理由', demand_hypothesis: '需要の仮説', headline: '見出し',
+  metric: '確認予定の指標', uncertainties: '未確定事項', next_steps: '次の確認事項',
+};
+const bodyLabels = { article: '記事本文', social: '投稿本文', site: '修正内容', report: '報告文' };
+
+function label(kind: Kind, field: Field) {
+  return field === 'body' ? bodyLabels[kind] : labels[field];
+}
+
+export function SheetWorkspace({ work, ...connection }: Connection & { work: SheetWork }) {
+  const { activity } = connection;
+  const acquisition = work.scope.purpose === 'acquisition';
+  const [selection, setSelection] = useState<Selection>(() => {
+    const first = work.drafts.find(item => isLatest(item, work.drafts));
+    return first ? versionRef(first) : 'new';
+  });
+  const [edits, setEdits] = useState<Record<string, Edit | undefined>>({});
+  const [validation, setValidation] = useState(false);
+  const key = editorKey(selection);
+  const edit = edits[key];
+  const sheet = resolveSheet(work, selection, edit);
+  const { saved, kind, article, original, available } = sheet;
+  const archived = !!saved && !isLatest(saved, work.drafts);
+  const refs = archived ? original : sheet.references;
+  const latest = !!refs && sameSources(sourceRefs(refs), work.latest.evidence);
+  const originalRefs = !!refs && !!original && sameSources(sourceRefs(refs), original.evidence);
+  const { frozen, message, submit, refresh, clearNotice } = useSubmission(connection, version => {
+    setEdits(all => ({ ...all, [key]: undefined }));
+    setSelection(version);
+    setValidation(false);
+  });
+
+  function choose(next: Selection) {
+    if (frozen) return;
+    setSelection(next);
+    setValidation(false);
+    clearNotice();
+    if (window.matchMedia('(max-width: 760px)').matches) goToSection('editor');
+  }
+
+  function update(text: Edit['text'], use?: References) {
+    clearNotice();
+    setEdits(all => ({
+      ...all,
+      [key]: {
+        refs: use ? sourceRefs(use) : all[key]?.refs ?? sourceRefs(refs!),
+        text: { ...all[key]?.text, ...text },
+      },
+    }));
+  }
+
+  const selected = refs ? sourceRefs(refs) : [];
+  const canChoose = !archived && work.memos.length > 1 && !!selectMemos(work, selected);
+
+  function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (frozen || archived || !refs) return;
+    const draft = buildDraft(sheet, edit);
+    if (!draft) {
+      setValidation(true);
+      return;
+    }
+    setValidation(false);
+    void submit({
+      operation: 'save_draft', scope: work.scope, request_id: crypto.randomUUID(),
+      target: saved ? { mode: 'revise', ...versionRef(saved) } : { mode: 'create' }, draft,
+    });
+  }
+
+  return <Shell title={acquisition ? '自社集客' : '顧客運用'} firstLink={acquisition ? '相談メモ' : '前後の比較'}
+    onNavigate={activity ? undefined : goToSection}>
+    {activity === 'refreshing' && <div className="state-panel" role="status">最新の情報を読み込んでいます…</div>}
+    {activity === 'unavailable' && <div className="state-panel" role="alert">
+      <h1>最新の情報を読み込めませんでした</h1>
+      <button className="button primary" onClick={() => void refresh()}>もう一度読み込む</button>
+    </div>}
+    {!activity && <div className="sheet">
+      <header className="hero">
+        <div className="hero-stream" aria-hidden="true" />
+        <div className="hero-content">
+          <h1>{acquisition ? '自社集客の原稿' : '顧客向けの報告'}</h1>
+          <p>{work.objective}</p>
+          <div className="hero-period"><span className="nav-icon page-icon" aria-hidden="true" />
+            手動で編集 · {acquisition ? '公開・送信はしません' : '顧客には送信しません'}
+          </div>
+        </div>
+        <button type="button" id="refresh" className="button refresh" disabled={frozen} onClick={() => void refresh()}>
+          <span aria-hidden="true">↻</span> 最新を読み込む
+        </button>
+      </header>
+
+      <div className="desk-grid">
+        <section id="comparison" className="panel panel-comparison" tabIndex={-1} aria-labelledby="comparison-heading">
+          <div className="panel-heading">
+            <div><h2 id="comparison-heading">{acquisition ? '相談メモ' : '前後の比較'}</h2>
+              <p>{acquisition ? '選定の根拠と需要の仮説を分けて記録します。' : 'イベントと実際の受付件数を照合します。'}</p>
+            </div>
+            {refs && <span className="pill">{originalRefs ? (saved ? '保存時の資料' : '元記事の資料') : latest ? '最新の資料' : '編集中の資料'}</span>}
+          </div>
+          {refs && <ReferenceDetails refs={refs} />}
+          {!refs && <p className="archived">編集中の資料を確認できません。最新の資料を選び、入力した内容を確認してください。</p>}
+          {canChoose && <details className="memo-picker">
+            <summary>引用するメモを選ぶ</summary>
+            <p>選んだ順に引用します。最低1件は残してください。</p>
+            {work.memos.map(({ evidence, content }) => {
+              const { source } = evidence;
+              const id = memoKey(source);
+              const index = selected.findIndex(ref => memoKey(ref) === id);
+              return <label key={id}>
+                <input type="checkbox" checked={index >= 0} disabled={frozen || (index >= 0 && selected.length === 1)}
+                  onChange={() => {
+                    const next = index < 0 ? [...selected, source] : selected.filter((_, i) => i !== index);
+                    const chosen = selectMemos(work, next);
+                    if (chosen) update({}, chosen);
+                  }} />
+                <span>
+                  <strong>{evidence.locator} · 第 {source.revision} 版{index >= 0 && `（引用順 ${index + 1}）`}</strong>
+                  <span className="sheet-note">{content}</span>
+                  <small>出典 ID {source.source_id} · 取得 {evidence.acquired_at}</small>
+                </span>
+              </label>;
+            })}
+          </details>}
+          {!archived && !latest && <div className="reference-choice">
+            <p>最新の資料に切り替えても入力中の文章は変わりません。</p>
+            <button className="button secondary" data-testid="apply-latest" disabled={frozen} onClick={() => update({}, work.latest)}>
+              最新の資料を反映
+            </button>
+          </div>}
+          {!archived && original && !originalRefs && <div className="reference-choice">
+            <p>引用する資料を変更しました。保存前に本文を確認してください。</p>
+            <button className="button secondary" disabled={frozen} onClick={() => update({}, original)}>
+              {saved ? '保存時の資料に戻す' : '元記事の資料に戻す'}
+            </button>
+          </div>}
+        </section>
+
+        <section id="editor" className="panel editor-panel" tabIndex={-1} aria-labelledby="editor-heading">
+          <div className="editor-heading">
+            <span className="editor-icon" aria-hidden="true">↗</span>
+            <div><h2 id="editor-heading">{kinds[kind]}の下書き</h2>
+              <p>{saved ? draftLabel(saved, work.drafts) : '新規作成'}{!archived && edit && ' · 未保存の入力あり'}</p>
+            </div>
+            {saved && <span className="pill">{archived ? '以前の版' : '保存済み'} · 第 {saved.revision} 版</span>}
+          </div>
+          {message}
+          {!available ? <p className="empty editor-empty">選んだ版を確認できません。保存済みの一覧から選び直してください。</p>
+            : <div className="editor-body">
+              {article && <div className="basis-card" data-testid="mentioned-article" data-artifact-id={article.artifact_id}
+                data-revision={article.revision}>
+                <span className="field-caption">元記事 · {draftLabel(article, work.drafts)} · 第 {article.revision} 版</span>
+                <p>{fieldText('headline', article.draft)}</p>
+                <button type="button" className="button secondary" disabled={frozen} onClick={() => choose(versionRef(article))}>元記事を開く</button>
+              </div>}
+              {saved && kind === 'article' && <div className="derive">
+                <p>保存済みの第 {saved.revision} 版から作成します。未保存の変更は含みません。</p>
+                {(['social', 'site'] as const).map(next => {
+                  const from = { kind: next, article: versionRef(saved) };
+                  return <button key={next} type="button" data-testid={'new-' + next} className="button secondary"
+                    disabled={frozen} onClick={() => choose(from)}>
+                    {kinds[next]}を作成{edits[editorKey(from)] && '（編集中）'}
+                  </button>;
+                })}
+              </div>}
+              <form key={key} className="draft-form" autoComplete="off" onSubmit={save}>
+                {archived && <p className="archived">以前の保存版を表示しています。改訂するには最新の保存版を選んでください。</p>}
+                {fields[kind].map(field => {
+                  const value = (!archived ? edit?.text[field] : undefined) ?? fieldText(field, saved?.draft);
+                  return <label key={field}>{label(kind, field)}
+                    <textarea id={field} name={field} value={value} disabled={frozen} readOnly={archived}
+                      rows={field === 'body' ? 6 : 2} aria-invalid={!archived && validation && !validText(value)}
+                      onChange={event => update({ [field]: event.target.value })} />
+                  </label>;
+                })}
+                {!archived && validation && <p className="validation" role="alert">すべての欄に内容を入力してください。</p>}
+                {!archived && <button type="submit" data-testid="save-draft" className="button primary save" disabled={frozen || !refs}>
+                  <span className="nav-icon page-icon" aria-hidden="true" />
+                  {saved ? '改訂版を保存する' : '下書きを保存する'}
+                </button>}
+              </form>
+              {archived && edit && <section className="draft-form" aria-label="未保存の入力">
+                <p className="archived">この版で編集中の入力です。必要な部分をコピーしてください。</p>
+                {fields[kind].map(field => edit.text[field] !== undefined &&
+                  <label key={field}>未保存の{label(kind, field)}
+                    <textarea readOnly id={'local-' + field} value={edit.text[field]} />
+                  </label>)}
+              </section>}
+            </div>}
+        </section>
+
+        <section id="saved-drafts" className="panel saved-panel" tabIndex={-1} aria-labelledby="saved-heading">
+          <div className="panel-heading">
+            <h2 id="saved-heading">保存済みの下書き</h2>
+            <span className="pill count">{work.drafts.length} 版</span>
+          </div>
+          {work.drafts.length ? <ul className="saved-list">
+            {work.drafts.map(item =>
+              <li key={editorKey(item)}>
+                <button type="button" disabled={frozen} data-testid="saved-draft" data-artifact-id={item.artifact_id}
+                  data-revision={item.revision} data-kind={kindOf(item.draft)} aria-pressed={!!saved && sameVersion(item, saved)}
+                  onClick={() => choose(versionRef(item))}>
+                  <span className="nav-icon page-icon" aria-hidden="true" />
+                  <span>
+                    <strong>{kinds[kindOf(item.draft)]} · {draftLabel(item, work.drafts)}</strong>
+                    <small className="draft-preview">{'headline' in item.draft ? item.draft.headline : item.draft.body}</small>
+                    <small>{isLatest(item, work.drafts) ? '最新の保存版' : '以前の保存版'}{edits[editorKey(item)] && ' · 未保存の入力あり'}</small>
+                  </span>
+                  <span className="pill">第 {item.revision} 版</span>
+                </button>
+              </li>)}
+          </ul> : <p className="empty">保存した版はここから開き直せます。</p>}
+          <button className="button secondary" data-testid="new-draft" disabled={frozen} onClick={() => choose('new')}>
+            ＋ {acquisition ? '新しい記事' : '新しい報告'}{edits.new && '（編集中）'}
+          </button>
+        </section>
+      </div>
+    </div>}
+  </Shell>;
+}

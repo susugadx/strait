@@ -1,0 +1,204 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { readScope, readWork, saveDraft } from '../src/api.ts';
+import { buildDraft, countLabel, editorKey, resolveSheet, sourceRefs, versionRef } from '../src/sheet.ts';
+
+function fixture(name) {
+  return JSON.parse(readFileSync(new URL(`../../crates/strait-contract/tests/fixtures/${name}.json`, import.meta.url), 'utf8'));
+}
+
+const base = fixture('read_work.response').result;
+const acquisition = { ...base.scope, purpose: 'acquisition' };
+const operations = { ...base.scope, purpose: 'client_operations' };
+const article = fixture('acquisition/article');
+const social = fixture('acquisition/social');
+const site = fixture('acquisition/site');
+const report = fixture('report/draft');
+const articleId = social.article;
+const other = { artifact_id: '00000000-0000-4000-8000-000000000099', revision: 1 };
+const both = { events: 'decreased', receptions: 'decreased', assessment: 'both_decreased_cause_unknown' };
+const token = 'd3'.repeat(32);
+
+function evidence(source, period = null) {
+  return { ...base.candidates[0].evidence[0], source, period };
+}
+
+function work(scope, sources, drafts = [], comparison = null) {
+  return { operation: 'read_work', scope, objective: '架空の相談', sources, drafts, comparison };
+}
+
+function saved(id, draft, sources, comparison = null) {
+  return { ...id, draft, cited_sources: sources.map(item => item.evidence), cited_content: sources.map(item => item.content), comparison };
+}
+
+function memo(revision) {
+  return [{ evidence: evidence({ ...article.source_versions[0], revision }), content: '相談メモ ' + revision }];
+}
+
+function observations(file, revision = 1) {
+  const before = fixture('report/before');
+  const after = fixture('report/' + file);
+  return [
+    { evidence: evidence(report.before, before.period), content: before },
+    { evidence: evidence({ ...report.after, revision }, after.period), content: after },
+  ];
+}
+
+function mockRead(t, result) {
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const body = JSON.parse(options.body);
+    requests.push({ url, body });
+    return Response.json(url === '/api/context' ? { scope: result.scope } : { status: 'ok', result });
+  });
+  return requests;
+}
+
+test('新規記事とSNS原稿・サイト修正案で本文、指標、保存した記事版とメモを分ける', async t => {
+  const result = work(acquisition, memo(2), [
+    saved(articleId, article, memo(1)),
+    saved({ ...articleId, revision: 2 }, { ...article, headline: '新しい見出し' }, memo(1)),
+  ]);
+  const requests = mockRead(t, result);
+  const sheet = await readWork(token, await readScope(token));
+  assert.deepEqual(requests, [
+    { url: '/api/context', body: {} }, { url: '/api/work', body: { operation: 'read_work', scope: acquisition } },
+  ]);
+  const latest = { refs: sourceRefs(sheet.latest), text: article };
+  assert.deepEqual(buildDraft(resolveSheet(sheet, 'new', latest), latest), { ...article, source_versions: latest.refs });
+  for (const draft of [social, site]) {
+    const choice = { kind: draft.kind, article: articleId };
+    const selected = resolveSheet(sheet, choice);
+    assert.equal(selected.article.draft.headline, article.headline);
+    assert.deepEqual(selected.references.content, ['相談メモ 1']);
+    assert.deepEqual(buildDraft(selected, { text: draft }), draft);
+    assert.notEqual(editorKey(choice), editorKey({ ...choice, article: { ...articleId, revision: 2 } }));
+    assert.equal(buildDraft(selected, { text: { ...draft, metric: '　' } }), undefined);
+  }
+  assert.notEqual(editorKey(social), editorKey(site));
+});
+
+test('初稿前の訂正でも、旧版だけ・新旧両順を選べる。別の原稿から不足分を補わない', async t => {
+  const current = memo(2);
+  const result = { ...work(acquisition, current), previous_sources: memo(1) };
+  mockRead(t, result);
+  const workNow = await readWork(token, acquisition);
+  const old = article.source_versions[0];
+  const latest = current[0].evidence.source;
+  for (const refs of [[old], [old, latest], [latest, old]]) {
+    const edit = { refs, text: article };
+    const selected = resolveSheet(workNow, 'new', edit);
+    assert.deepEqual(selected.references.content, refs.map(ref => '相談メモ ' + ref.revision));
+    assert.deepEqual(buildDraft(selected, edit).source_versions, refs);
+  }
+  assert.equal(resolveSheet(workNow, 'new', { refs: [old, old] }).references, undefined);
+  result.previous_sources = [];
+  result.drafts = [saved(articleId, article, memo(1))];
+  const reloaded = await readWork(token, acquisition);
+  assert.equal(resolveSheet(reloaded, 'new', { refs: [old] }).references, undefined);
+  assert.equal(resolveSheet(reloaded, 'new', { refs: [old, latest] }).references, undefined);
+  assert.deepEqual(resolveSheet(reloaded, articleId).references.content, ['相談メモ 1']);
+  for (const bad of [memo(2), memo(3), [...memo(1), ...memo(1)]]) {
+    result.previous_sources = bad;
+    await assert.rejects(readWork(token, acquisition), { code: 'unavailable' });
+  }
+});
+
+test('資料の訂正後も派生原稿の改訂で元記事の版を固定し、引用するメモだけ明示変更できる', async t => {
+  const result = work(acquisition, memo(2), [saved(other, social, memo(1)), saved(articleId, article, memo(1))]);
+  mockRead(t, result);
+  const sheet = await readWork(token, acquisition);
+  assert.deepEqual(buildDraft(resolveSheet(sheet, other)), social);
+  const edit = { refs: sourceRefs(sheet.latest), text: { body: '編集した投稿' } };
+  const changed = buildDraft(resolveSheet(sheet, other, edit), edit);
+  assert.deepEqual(changed, { ...social, body: edit.text.body, source_versions: edit.refs });
+  assert.deepEqual(versionRef(sheet.drafts[1]), articleId);
+  assert.deepEqual(buildDraft(resolveSheet(sheet, other)), social);
+});
+
+test('未保存の入力が参照した資料が再読込で消えたら、別のメモに自動で差し替えない', async t => {
+  const result = work(acquisition, memo(2));
+  mockRead(t, result);
+  const sheet = await readWork(token, acquisition);
+  const edit = { refs: article.source_versions, text: article };
+  const stale = resolveSheet(sheet, 'new', edit);
+  assert.equal(stale.references, undefined);
+  assert.equal(buildDraft(stale, edit), undefined);
+  assert.equal(buildDraft(resolveSheet(sheet, other), edit), undefined);
+});
+
+test('顧客向け報告は当時の受付4件を維持し、訂正後の5件に切り替えると後期だけ版2になる', async t => {
+  const result = work(operations, observations('corrected', 2), [saved(other, report, observations('after'), both)], both);
+  mockRead(t, result);
+  const sheet = await readWork(token, await readScope(token));
+  const original = resolveSheet(sheet, other);
+  assert.equal(countLabel(original.references.content[1].receptions), '4 件');
+  assert.deepEqual(buildDraft(original), report);
+  const edit = { refs: sourceRefs(sheet.latest), text: { next_steps: '追加で確認' } };
+  const changed = resolveSheet(sheet, other, edit);
+  assert.equal(countLabel(changed.references.content[1].receptions), '5 件');
+  assert.deepEqual(buildDraft(changed, edit), { ...report, next_steps: edit.text.next_steps, after: { ...report.after, revision: 2 } });
+  assert.deepEqual(buildDraft(original), report);
+});
+
+test('実測の0件、未取得、上限の件数を混同せず、サーバーによる判定を保持する', async t => {
+  const result = work(operations, observations('zero'), [], both);
+  mockRead(t, result);
+  for (const [file, expected, comparison] of [
+    ['zero', '0 件', both],
+    ['steady_receptions', '8 件', { ...both, receptions: 'unchanged', assessment: 'check_measurement' }],
+    ['unchanged', '8 件', { events: 'unchanged', receptions: 'unchanged', assessment: 'unchanged' }],
+    ['unavailable', '未取得', { ...both, receptions: 'unknown', assessment: 'pending' }],
+  ]) {
+    result.sources = observations(file);
+    result.comparison = comparison;
+    const sheet = await readWork(token, operations);
+    assert.equal(countLabel(sheet.latest.content[1].receptions), expected);
+    assert.deepEqual(sheet.latest.comparison, comparison);
+  }
+  assert.equal(countLabel({ state: 'measured', value: '18446744073709551615' }), '18446744073709551615 件');
+});
+
+test('別目的、引用順の誤り、元記事の欠落、判定や取得状態の不備は本文を渡さず拒否する', async t => {
+  const result = work(acquisition, memo(1), [saved(other, social, memo(1))]);
+  mockRead(t, result);
+  const reject = scope => assert.rejects(readWork(token, scope), { code: 'unavailable' });
+  await reject(acquisition);
+  result.drafts.push(saved(articleId, article, memo(1)));
+  await reject(operations);
+  await readWork(token, acquisition);
+  result.drafts[0].cited_content = [];
+  await reject(acquisition);
+  const current = observations('after');
+  Object.assign(result, work(operations, current, [saved(other, report, [...current].reverse(), both)], both));
+  await reject(operations);
+  result.drafts = [];
+  result.comparison = { ...both, assessment: '非公開のエラー' };
+  await reject(operations);
+  result.comparison = both;
+  current[1].content.receptions = { state: 'not_acquired', value: '0' };
+  await reject(operations);
+  current[1].content.receptions = { state: 'measured', value: '18446744073709551616' };
+  await reject(operations);
+  result.scope = { ...operations, purpose: 'exploration' };
+  await assert.rejects(readScope(token), { code: 'unavailable' });
+});
+
+test('保存結果の仕事と目的を照合し、権限拒否時の詳細を出さない', async t => {
+  const request = { operation: 'save_draft', scope: operations, target: { mode: 'create' }, request_id: other.artifact_id, draft: report };
+  const result = { ...other, operation: request.operation, request_id: request.request_id, scope: acquisition };
+  const replies = [
+    { status: 'ok', result },
+    { status: 'error', code: 'denied', message: '架空の機密情報' },
+    { status: 'ok', result: { ...result, scope: operations } },
+  ];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url, '/api/work');
+    assert.deepEqual(JSON.parse(options.body), request);
+    return Response.json(replies.shift());
+  });
+  await assert.rejects(saveDraft(token, request), { code: 'unavailable' });
+  await assert.rejects(saveDraft(token, request), { code: 'denied', message: 'denied' });
+  assert.deepEqual(await saveDraft(token, request), other);
+});

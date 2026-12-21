@@ -115,6 +115,29 @@ def workflow(lab, purpose):
         print(f"PASS: {purpose} 撤回の前後・架空の実施や送信なし")
 
 
+def first_draft(lab):
+    scope = configure(lab, "acquisition")
+    correct(lab, scope)
+    read = {"operation": "read_work", "scope": scope}
+    with lab.http():
+        work = result(lab.post("work", read))
+        assert not work["drafts"]
+        new, = work["sources"]
+        old, = work["previous_sources"]
+        assert new["evidence"]["source"] == {**old["evidence"]["source"], "revision": 2}
+        assert old["evidence"]["source"]["revision"] == 1
+        for index, notes in enumerate(([old], [old, new], [new, old])):
+            request = save(scope)
+            request["request_id"] = uid(580 + index)
+            request["draft"]["source_versions"] = [n["evidence"]["source"] for n in notes]
+            saved = result(lab.post("work", request))
+            versions = result(lab.post("work", read))["drafts"]
+            draft, = [d for d in versions if d["artifact_id"] == saved["artifact_id"]]
+            assert draft["cited_content"] == [n["content"] for n in notes]
+            assert draft["cited_sources"] == [n["evidence"] for n in notes]
+        print("PASS: 初稿前に訂正した相談メモを旧版だけ・新旧両順で選んで保存")
+
+
 def history_checks(lab):
     scope = configure(lab, "acquisition")
     read = {"operation": "read_work", "scope": scope}
@@ -153,6 +176,8 @@ def history_checks(lab):
 if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("assert を有効にしてください")
+    with laboratory(sys.argv[1]) as instance:
+        first_draft(instance)
     with laboratory(sys.argv[1]) as instance:
         history_checks(instance)
     for purpose in ("acquisition", "client_operations"):

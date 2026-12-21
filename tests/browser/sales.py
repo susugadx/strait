@@ -3,17 +3,11 @@ from pathlib import Path
 from subprocess import Popen, PIPE
 from select import select
 import sys
-import json
+from browser_steps import expect
 
 sys.path.extend(str(Path(__file__).resolve().parents[1] / name) for name in ("local", "mcp"))
 from lab import SCOPE, OTHER, laboratory, packet, fixture, uid
 from client import McpClient
-
-
-def expect(browser, event, reply=None):
-    if not select([browser.stdout], [], [], 45)[0] or browser.stdout.readline().strip() != event:
-        raise RuntimeError("ブラウザー試験中断 " + event)
-    print(json.dumps(reply), file=browser.stdin, flush=True)
 
 
 def exercise(lab):
