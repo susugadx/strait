@@ -41,6 +41,8 @@ git check-ignore -v -- .env.local data/sample.csv secrets/example.key backups/te
 
 ## サーバーの検査
 
+[採算と工数](docs/profit.md)の変更では、売上と入金、訂正と遅着、未入力と実測ゼロを区別する。同じ金額を経路に配分する前後の合計と、時間当たり粗利の分子と分母に含めた案件を照合する。
+
 [日次分析](docs/analysis.md)を変更したら、Python 3.12 で `analysis` に移動し `python3.12 -B -m unittest discover -s tests -v` を実行する。発行後の訂正を訓練入力に混ぜず、基準と候補を同じ実測日で評価する。
 
 [明細取込](docs/intake.md)を変更するときは、同版再送、到着順の逆転、単位変更と保留、正常な行との混在、訂正前の引用先を確認する。取込ライブラリ内の判定と、認可・永続化・利用側への反映は区別する。
