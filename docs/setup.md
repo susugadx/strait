@@ -1,6 +1,6 @@
 # サーバーの起動と検査
 
-Laravel Rust の API プロセスで `GET /health` を確認できます。ワーカーは別の起動コマンドからキューの未実装を通知します。隔離 DB を使う [営業](sales.md)と[自社集客・顧客運用](folio.md)の HTTP 試験には専用の起動手順があります。保存した原稿や報告への[施策の追記](actions.md)は、閲覧に加えて[専用の許可](action-store.md)を設定した架空例で確認します。旧版の架空例で集客・報告を再開する前に、[隔離 DB の更新](action-store.md#隔離-db-の更新)が必要です。実認証や外部接続の受入は [Issue #1](https://github.com/susugadx/strait/issues/1) で追跡しています。
+Laravel Rust の API プロセスで `GET /health` を確認できます。ワーカーは引数なしではキューの未実装を通知します。[架空の営業例](local-worker.md)では専用の引数で1件だけ処理できます。隔離 DB を使う [営業](sales.md)と[自社集客・顧客運用](folio.md)の HTTP 試験には専用の起動手順があります。保存した原稿や報告への[施策の追記](actions.md)は、閲覧に加えて[専用の許可](action-store.md)を設定した架空例で確認します。旧版の架空例で集客・報告を再開する前に、[隔離 DB の更新](action-store.md#隔離-db-の更新)が必要です。実認証や外部接続の受入は [Issue #1](https://github.com/susugadx/strait/issues/1) で追跡しています。
 
 ## 必要な環境
 
@@ -22,7 +22,7 @@ APP_URL=http://127.0.0.1:8000 cargo run --locked --manifest-path server/Cargo.to
 curl -i http://127.0.0.1:8000/health
 ```
 
-ワーカーの起動入口は次のコマンドです。現段階では `the database queue is not implemented yet` を標準エラーへ出して終了コード `1` を返します。キュー、定期処理、再開は後続の対象です。 [Issue #5](https://github.com/susugadx/strait/issues/5)
+ワーカーの起動入口は次のコマンドです。引数がない場合は `the database queue is not implemented yet` を標準エラーへ出して終了コード `1` を返します。`--local-research` の隔離試験では、内部処理に限り期限切れの実行を予約し直せます。キューの常時処理と定期実行は後続の対象です。 [Issue #5](https://github.com/susugadx/strait/issues/5)
 
 ```sh
 cargo run --locked --manifest-path server/Cargo.toml --bin strait-worker
