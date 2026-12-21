@@ -9,6 +9,7 @@ CI では PostgreSQL 16 の一時クラスタを作り、専用ディレクト�
 リポジトリのルートに移動し、隔離したPostgreSQL 16 に用意した空の使い捨てデータベースを使う。以下の接続先、ポート、ロール、データベース名は試験環境に合わせる。試験するロールには、そのデータベースでスキーマを作成できる権限を与える。
 
 ```powershell
+$env:PGHOSTADDR = $env:PGSERVICE = $env:PGSERVICEFILE = $env:PGOPTIONS = $null
 $straitConnection = @("-X", "-v", "ON_ERROR_STOP=1", "-h", "127.0.0.1", "-p", 55432, "-U", "strait_test", "-d", "strait_schema_test")
 psql @straitConnection -f db/migrations/0001_initial.sql
 if ($LASTEXITCODE -ne 0) { throw "migration failed" }
@@ -20,6 +21,8 @@ if ($LASTEXITCODE -ne 0) { throw "schema test failed" }
 [試験SQL](../db/tests/initial_schema.sql)は成功した検査ごとに `PASS` を出力し、失敗すると終了値が非ゼロになる。架空データは最後にロールバックする。適用直後に同じ試験を繰り返せる。
 
 ## 初期スキーマの使い方
+
+CI は初回試験の後で、同じ使い捨てクラスタに [0002_access.sql](../db/migrations/0002_access.sql) を適用し、別セッションで [認可試験](access.md)を行う。0002 ではクラスタにロールを作るので、専用クラスタの管理者で実行する。手元でこの順に行う場合、初回移行を再度実行しない。
 
 | 参照したいもの | テーブルとキー |
 | --- | --- |
@@ -52,4 +55,4 @@ if ($LASTEXITCODE -ne 0) { throw "schema test failed" }
 - 過去の判断を読み直す場合、 `decisions` が参照する版から `artifact_sources` をたどる。最新の出典版や、実行全体の `run_sources` を引用に補わない。例えば当初の出典版の人数が20、訂正版が12なら、旧判断からは20を開き、再調査で保存した版から12を開ける。
 - 事業・目的から仕事、実行、出典と成果物の版へ、複合外部キーと同じ列で結合する。会社・サイトへの関係は事業内に限定する。仕事に対して実施の記録がなければ、未実施として扱う。
 - 営業下書きの本文に入る `candidate_id` は、保存時に同じ事業・目的・仕事の候補を選ぶ。本文はJSONなので、この照合は書き込み側の責務となる。会社を確定する操作は `work_company_links` の外部キーで同じ範囲を照合する。
-- DBは行の参照整合性を守る。利用者やツールごとの読み書き、許諾、行レベルセキュリティの本実装は [#4](https://github.com/susugadx/strait/issues/4) で扱う。既存の実行や成果物の版への関連行の後付けINSERTは現時点のDBでは可能なので、書き込み側が版作成と同時に関連行を確定する。実行の封印、進捗、再送の重複制御は [#5](https://github.com/susugadx/strait/issues/5) で扱う。再送判定には事業と主体のスコープが必要となる。
+- 0001 は行の参照整合性を、0002 は仕事別の許可と行制限を扱う。サービス認証と接続後の認可は [#4](https://github.com/susugadx/strait/issues/4) で追跡する。既存の実行や成果物の版への関連行の後付け INSERT は現時点の DB では可能なので、書き込み側が版作成と同時に関連行を確定する。実行の封印、進捗、再送の重複制御は [#5](https://github.com/susugadx/strait/issues/5) で扱う。再送判定には事業と主体のスコープが必要となる。
