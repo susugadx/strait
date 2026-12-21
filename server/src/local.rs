@@ -57,6 +57,7 @@ impl Context {
                 (self.session.entry, &request),
                 (Entry::Web | Entry::Mcp, Request::ReadWork { .. })
                     | (Entry::Web, Request::SaveDraft { .. })
+                    | (Entry::Web, Request::RequestResearch { .. })
             )
         {
             return Err(ErrorCode::Denied);
