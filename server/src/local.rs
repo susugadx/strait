@@ -45,21 +45,31 @@ pub(crate) fn number(id: Id) -> NonZeroU128 {
 }
 
 impl Context {
+    pub fn load_worker() -> Result<Self, ErrorCode> {
+        Self::load_for(Entry::Worker, id("STRAIT_WORKER_ACTOR")?)
+    }
+
     pub fn load(entry: Entry) -> Result<Self, ErrorCode> {
+        let actor = match entry {
+            Entry::Web => id("STRAIT_WEB_ACTOR")?,
+            Entry::Mcp => id("STRAIT_MCP_ACTOR")?,
+            Entry::Worker => return Err(ErrorCode::Denied),
+        };
+        Self::load_for(entry, actor)
+    }
+
+    fn load_for(entry: Entry, actor: Id) -> Result<Self, ErrorCode> {
         let scope = WorkScope {
             business_id: id("STRAIT_BUSINESS_ID")?,
             purpose: match env::var("STRAIT_PURPOSE").as_deref() {
-                Err(env::VarError::NotPresent) | Ok("sales") => Purpose::Sales,
+                Ok("sales") => Purpose::Sales,
+                _ if entry == Entry::Worker => return Err(ErrorCode::Denied),
+                Err(env::VarError::NotPresent) => Purpose::Sales,
                 Ok("acquisition") => Purpose::Acquisition,
                 Ok("client_operations") => Purpose::ClientOperations,
                 _ => return Err(ErrorCode::Denied),
             },
             work_id: id("STRAIT_WORK_ID")?,
-        };
-        let actor = match entry {
-            Entry::Web => id("STRAIT_WEB_ACTOR")?,
-            Entry::Mcp => id("STRAIT_MCP_ACTOR")?,
-            _ => return Err(ErrorCode::Denied),
         };
         let issued = if entry == Entry::Mcp {
             mcp_access()?

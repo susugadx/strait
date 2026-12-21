@@ -75,6 +75,8 @@ jobs:
           python3 -B tests/local/actions.py server/target/debug
           python3 -B tests/local/recovery.py server/target/debug
           python3 -B tests/local/research.py server/target/debug
+          python3 -B tests/local/resume.py server/target/debug
+          python3 -B tests/local/worker.py server/target/debug
           python3 -B tests/local/mcp_grants.py server/target/debug
           python3 -B tests/mcp/drafts.py server/target/debug
           python3 -B tests/mcp/sales.py server/target/debug
