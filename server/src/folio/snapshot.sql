@@ -1,0 +1,46 @@
+-- 閲覧を許可された仕事で、現在の入力と保存時の根拠を一つの時点で読む。
+WITH inputs AS (
+    SELECT r.* FROM strait.work_runs r
+    WHERE r.business_id=$1 AND r.purpose=$2 AND r.work_id=$3
+      AND NOT r.is_measurement AND r.input->>'kind'='editorial_sources'
+), latest AS (
+    SELECT run_id FROM inputs ORDER BY recorded_at DESC,run_id DESC LIMIT 1
+), materials AS (
+    SELECT r.run_id, s.source_id, s.revision,
+           jsonb_build_object(
+               'source',jsonb_build_object('source_id',s.source_id,'revision',s.revision),
+               'acquired_at',s.retrieved_at::timestamptz,'published_at',s.published_at::timestamptz,
+               'locator',s.locator,'usage_terms',s.usage_terms,
+               'period',CASE WHEN s.time_zone IS NOT NULL THEN jsonb_build_object(
+                  'start_at',(to_jsonb((s.period_start AT TIME ZONE 'UTC') + s.time_zone::interval) #>> '{}') || s.time_zone,
+                  'end_at',(to_jsonb((s.period_end AT TIME ZONE 'UTC') + s.time_zone::interval) #>> '{}') || s.time_zone,
+                  'time_zone',s.time_zone) END) AS evidence,
+           s.content, s.period_start,
+           s.revision=max(s.revision) OVER (PARTITION BY r.run_id,s.source_id) AS newest
+    FROM inputs r JOIN strait.run_sources l USING (business_id,purpose,work_id,run_id)
+    JOIN strait.source_revisions s
+      ON (s.business_id,s.purpose,s.source_id,s.revision)=(l.business_id,l.purpose,l.source_id,l.source_revision)
+), drafts AS (
+    SELECT a.artifact_id,a.revision,a.run_id,a.content,k.kind,d.request_id IS NOT NULL AS replay,
+           EXISTS (SELECT FROM strait.artifact_outcomes o
+                   WHERE (o.business_id,o.purpose,o.work_id,o.artifact_id,o.artifact_revision)
+                        =(a.business_id,a.purpose,a.work_id,a.artifact_id,a.revision)) AS has_outcomes,
+           ARRAY(SELECT jsonb_build_object('source_id',x.source_id,'revision',x.source_revision)
+                 FROM strait.artifact_sources x
+                 WHERE (x.business_id,x.purpose,x.work_id,x.artifact_id,x.artifact_revision)
+                      =(a.business_id,a.purpose,a.work_id,a.artifact_id,a.revision)) AS citations
+    FROM strait.artifact_revisions a
+    JOIN strait.artifacts k USING (business_id,purpose,work_id,artifact_id)
+    LEFT JOIN strait.draft_receipts d
+      ON (d.business_id,d.purpose,d.work_id,d.artifact_id,d.revision)
+        =(a.business_id,a.purpose,a.work_id,a.artifact_id,a.revision)
+      AND d.request_id=$4
+    WHERE a.business_id=$1 AND a.purpose=$2 AND a.work_id=$3
+      AND k.kind IN ('article','social','site','report')
+)
+SELECT w.objective,latest.run_id,
+       to_jsonb(ARRAY(SELECT jsonb_build_object('run_id',m.run_id,'newest',m.newest,'evidence',m.evidence,'content',m.content)
+                      FROM materials m ORDER BY m.period_start,m.source_id,m.revision)) AS materials,
+       to_jsonb(ARRAY(SELECT to_jsonb(d) FROM drafts d ORDER BY d.artifact_id,d.revision)) AS drafts
+FROM strait.works w CROSS JOIN latest
+WHERE w.business_id=$1 AND w.purpose=$2 AND w.work_id=$3;

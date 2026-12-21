@@ -1,0 +1,114 @@
+//! 認証済みの事業と仕事に限って、閲覧・保存と再送の受付を共有する。
+use std::num::NonZeroU128;
+use strait_contract::{
+    ErrorCode::{self, Denied, Unavailable},
+    Id, Purpose, Revision, SourceRef, WorkScope,
+};
+use strait_policy::{self as policy, Entry, Grant, Operation, Session};
+use tokio_postgres::{Transaction, error::SqlState};
+use uuid::Uuid;
+
+pub(super) fn purpose(value: Purpose) -> Result<(&'static str, policy::Purpose), ErrorCode> {
+    Ok(match value {
+        Purpose::Sales => ("sales", policy::Purpose::Sales),
+        Purpose::Acquisition => ("acquisition", policy::Purpose::Acquisition),
+        Purpose::ClientOperations => ("client_operations", policy::Purpose::ClientOperations),
+        Purpose::Exploration => return Err(Denied),
+    })
+}
+
+pub(super) fn uuid(id: Id) -> Uuid {
+    Uuid::parse_str(&String::from(id)).expect("共通契約で検証済みのUUID")
+}
+
+pub(super) async fn authorized(
+    tx: &Transaction<'_>,
+    session: Session,
+    scope: WorkScope,
+    operation: Operation,
+) -> Result<bool, ErrorCode> {
+    let entry = match session.entry {
+        Entry::Web => "web",
+        Entry::Mcp => "mcp",
+        Entry::Worker => "worker",
+    };
+    let action = match operation {
+        Operation::ReadWork => "read_work",
+        Operation::SaveDraft => "save_draft",
+        _ => return Ok(false),
+    };
+    let (name, requested_purpose) = purpose(scope.purpose)?;
+    let work = uuid(scope.work_id);
+    let actor = Uuid::from_u128(session.actor_id.get());
+    let business = Uuid::from_u128(session.selected_business_id.get());
+    let allowed: bool = tx
+        .query_one(
+            "SELECT strait.begin_access($1,$2,$6,$3,$4,$5)",
+            &[&actor, &business, &work, &entry, &action, &name],
+        )
+        .await
+        .and_then(|row| row.try_get(0))
+        .map_err(|_| Unavailable)?;
+    let requested = policy::WorkScope {
+        business_id: NonZeroU128::new(uuid(scope.business_id).as_u128()).ok_or(Denied)?,
+        purpose: requested_purpose,
+        work_id: NonZeroU128::new(work.as_u128()).ok_or(Denied)?,
+    };
+    let grant = allowed.then_some(Grant {
+        actor_id: session.actor_id,
+        entry: session.entry,
+        scope: policy::WorkScope {
+            business_id: session.selected_business_id,
+            ..requested
+        },
+        operation,
+    });
+    Ok(policy::authorize(session, requested, operation, grant).is_ok())
+}
+
+pub(super) async fn key_used(tx: &Transaction<'_>, id: Id) -> Result<bool, ErrorCode> {
+    tx.query_one("SELECT strait.save_key_used($1)", &[&uuid(id)])
+        .await
+        .and_then(|r| r.try_get(0))
+        .map_err(|_| Unavailable)
+}
+
+pub(super) struct Write<'a> {
+    pub scope: WorkScope,
+    pub request_id: Id,
+    pub artifact_id: Id,
+    pub revision: Revision,
+    pub run: Uuid,
+    pub kind: &'a str,
+    pub content: serde_json::Value,
+    pub sources: &'a [SourceRef],
+}
+
+impl Write<'_> {
+    // 同時に同じ版または同じ要求IDを確定した相手がいれば、取引ごと戻して読み直す。
+    pub async fn insert(self, tx: &Transaction<'_>) -> Result<bool, ErrorCode> {
+        let refs = serde_json::to_value(self.sources).map_err(|_| Unavailable)?;
+        match tx
+            .execute(
+                include_str!("sales/save.sql"),
+                &[
+                    &uuid(self.scope.business_id),
+                    &uuid(self.scope.work_id),
+                    &uuid(self.artifact_id),
+                    &i32::from(self.revision),
+                    &self.run,
+                    &self.content,
+                    &uuid(self.request_id),
+                    &purpose(self.scope.purpose)?.0,
+                    &self.kind,
+                    &refs,
+                ],
+            )
+            .await
+        {
+            Ok(1) => Ok(true),
+            Err(e) if e.code() == Some(&SqlState::UNIQUE_VIOLATION) => Ok(false),
+            _ => Err(Unavailable),
+        }
+    }
+}

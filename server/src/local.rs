@@ -28,7 +28,12 @@ impl Context {
     pub fn load(entry: Entry) -> Result<Self, ErrorCode> {
         let scope = WorkScope {
             business_id: id("STRAIT_BUSINESS_ID")?,
-            purpose: Purpose::Sales,
+            purpose: match env::var("STRAIT_PURPOSE").as_deref() {
+                Err(env::VarError::NotPresent) | Ok("sales") => Purpose::Sales,
+                Ok("acquisition") => Purpose::Acquisition,
+                Ok("client_operations") => Purpose::ClientOperations,
+                _ => return Err(ErrorCode::Denied),
+            },
             work_id: id("STRAIT_WORK_ID")?,
         };
         let actor = match entry {
@@ -106,6 +111,23 @@ pub async fn execute_local(entry: Entry, input: &[u8]) -> Response {
         .await
         .unwrap_or(Err(ErrorCode::Unavailable))
         .unwrap_or_else(|code| Response::Error { code })
+}
+
+/// 仕事の種類は起動時の設定で限定する。入力から認証主体や利用目的を選ばせない。
+pub async fn execute_work(entry: Entry, input: &[u8]) -> serde_json::Value {
+    let call = async {
+        let ctx = Context::load(entry)?;
+        if ctx.scope.purpose == Purpose::Sales {
+            let response = ctx.run(Request::from_json(input)?).await?;
+            serde_json::to_value(response).map_err(|_| ErrorCode::Unavailable)
+        } else {
+            crate::folio::execute(&ctx, input).await
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(12), call)
+        .await
+        .unwrap_or(Err(ErrorCode::Unavailable))
+        .unwrap_or_else(|code| serde_json::json!(Response::Error { code }))
 }
 
 pub async fn web_contacts(input: &[u8]) -> serde_json::Value {

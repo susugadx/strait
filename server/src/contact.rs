@@ -1,7 +1,7 @@
 //! ローカルの結果記録。送信処理を持たず、記録は下書きの版にひも付ける。
 use crate::{
+    access,
     local::{Context, connect},
-    sales,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -57,12 +57,12 @@ pub(super) async fn check_read(tx: &Transaction<'_>, ctx: &Context) -> Result<bo
     if ctx.session.entry != Entry::Web {
         return Err(Denied);
     }
-    sales::authorized(tx, ctx.session, ctx.scope, Operation::ReadWork).await
+    access::authorized(tx, ctx.session, ctx.scope, Operation::ReadWork).await
 }
 
 pub(super) async fn execute(ctx: &Context, input: &[u8]) -> Result<Value, ErrorCode> {
     let action = Action::parse(input)?;
-    if action.scope() != ctx.scope {
+    if ctx.scope.purpose != strait_contract::Purpose::Sales || action.scope() != ctx.scope {
         return Err(Denied);
     }
     let mut client = connect().await?;
@@ -84,8 +84,8 @@ pub(super) async fn execute(ctx: &Context, input: &[u8]) -> Result<Value, ErrorC
             .query_one(
                 "SELECT strait_lab.record_contact($1,$2,$3,$4,$5)",
                 &[
-                    &sales::uuid(request_id),
-                    &sales::uuid(artifact_id),
+                    &access::uuid(request_id),
+                    &access::uuid(artifact_id),
                     &i32::from(revision),
                     &kind,
                     &note,
@@ -112,7 +112,7 @@ pub(super) async fn execute(ctx: &Context, input: &[u8]) -> Result<Value, ErrorC
          WHERE business_id=$1 AND purpose='sales' AND work_id=$2",
             &[
                 &Uuid::from_u128(ctx.session.selected_business_id.get()),
-                &sales::uuid(ctx.scope.work_id),
+                &access::uuid(ctx.scope.work_id),
             ],
         )
         .await
