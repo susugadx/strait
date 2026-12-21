@@ -61,3 +61,4 @@ jobs:
           export PATH="/usr/lib/postgresql/16/bin:$PATH"
           cargo build --locked --manifest-path server/Cargo.toml --bins
           python3 -B tests/local/sales.py server/target/debug
+          python3 -B tests/mcp/sales.py server/target/debug

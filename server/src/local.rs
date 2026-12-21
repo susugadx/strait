@@ -46,8 +46,7 @@ impl Context {
         })
     }
 
-    pub async fn run(&self, input: &[u8]) -> Result<Response, ErrorCode> {
-        let request = Request::from_json(input)?;
+    async fn run(&self, request: Request) -> Result<Response, ErrorCode> {
         if request.scope() != self.scope
             || !matches!(
                 (self.session.entry, &request),
@@ -99,7 +98,10 @@ pub(crate) async fn connect() -> Result<Client, ErrorCode> {
 }
 
 pub async fn execute_local(entry: Entry, input: &[u8]) -> Response {
-    let call = async { Context::load(entry)?.run(input).await };
+    let call = async {
+        let request = Request::from_json(input)?;
+        Context::load(entry)?.run(request).await
+    };
     tokio::time::timeout(Duration::from_secs(12), call)
         .await
         .unwrap_or(Err(ErrorCode::Unavailable))
