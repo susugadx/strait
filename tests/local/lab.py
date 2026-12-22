@@ -134,14 +134,15 @@ class Lab:
 
 
 @contextmanager
-def empty_cluster(binaries):
+def empty_cluster(binaries, *, track_commits=False):
     with TemporaryDirectory(prefix="strait-local-", dir="/tmp") as directory:
         lab = Lab(directory, binaries)
         data = directory + "/cluster"
         run(["initdb", "-D", data, "-U", lab.pg["PGUSER"], "--locale=C", "--encoding=UTF8", "--auth-local=trust",
              "--auth-host=reject"], env=lab.pg, check=True, stdout=PIPE)
         ctl = ["pg_ctl", "-D", data, "-w"]
-        run([*ctl, "-o", f"-h '' -k {directory} -p 5432", "-l", directory + "/postgres.log",
+        tracking = " -c track_commit_timestamp=on" if track_commits else ""
+        run([*ctl, "-o", f"-h '' -k {directory} -p 5432{tracking}", "-l", directory + "/postgres.log",
              "start"], env=lab.pg, check=True)
         try:
             run(["createdb", "strait_lab"], env=lab.pg, check=True)
@@ -151,7 +152,7 @@ def empty_cluster(binaries):
 
 
 @contextmanager
-def laboratory(binaries, before_sales=None, *, seed_sales=True):
-    with empty_cluster(binaries) as lab:
+def laboratory(binaries, before_sales=None, *, seed_sales=True, track_commits=False):
+    with empty_cluster(binaries, track_commits=track_commits) as lab:
         lab.prepare(before_sales, seed_sales=seed_sales)
         yield lab
