@@ -1,0 +1,10 @@
+[package]
+name = "strait-discovery"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "地域・業種からの候補発見と、選択された公開サイトの監視可否"
+
+[dependencies]
+strait-contract = { path = "../strait-contract" }
+strait-policy = { path = "../strait-policy" }
