@@ -11,7 +11,7 @@ use strait_contract::{
     Id, Period, Purpose, Revision, Text, Timestamp, WorkScope,
 };
 use strait_policy::{Entry, Operation};
-use time::{UtcOffset, format_description::well_known::Rfc3339};
+use time::format_description::well_known::Rfc3339;
 use tokio_postgres::error::SqlState;
 use uuid::Uuid;
 
@@ -68,9 +68,7 @@ impl Record {
 
 fn utc(timestamp: Timestamp) -> Result<String, ErrorCode> {
     timestamp
-        .as_datetime()
-        .checked_to_offset(UtcOffset::UTC)
-        .filter(|dt| (1..=9999).contains(&dt.year()))
+        .checked_utc()
         .ok_or(InvalidInput)?
         .format(&Rfc3339)
         .map_err(|_| InvalidInput)

@@ -83,10 +83,22 @@ pub(crate) fn key(row: &RawValue) -> Option<(Id, Option<Revision>)> {
 struct Row<'a> {
     source_id: Id,
     revision: Revision,
+    #[serde(deserialize_with = "acquired_at")]
     acquired_at: Timestamp,
     unit: String,
     #[serde(borrow)]
     observation: &'a RawValue,
+}
+
+// 取得日時をUTCで読み戻せることを確認し、元の時差は保存時に維持する。
+pub(crate) fn acquired_at<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Timestamp, D::Error> {
+    let stamp = Timestamp::deserialize(input)?;
+    stamp
+        .checked_utc()
+        .ok_or_else(|| serde::de::Error::custom("invalid acquisition time"))?;
+    Ok(stamp)
 }
 
 #[derive(Deserialize)]

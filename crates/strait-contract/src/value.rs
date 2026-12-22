@@ -112,6 +112,13 @@ impl Timestamp {
     pub fn as_datetime(self) -> OffsetDateTime {
         self.0
     }
+
+    /// UTC で保存・再読する用途では、変換後も同じ日時形式で表せる必要がある。
+    pub fn checked_utc(self) -> Option<OffsetDateTime> {
+        self.0
+            .checked_to_offset(UtcOffset::UTC)
+            .filter(|dt| (1..=9999).contains(&dt.year()))
+    }
 }
 
 impl TryFrom<String> for Timestamp {

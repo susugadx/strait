@@ -11,7 +11,7 @@ use strait_contract::{
     Id, Purpose, Revision, Text, Timestamp, WorkScope,
 };
 use strait_policy::{Entry, Operation};
-use time::{UtcOffset, format_description::well_known::Rfc3339};
+use time::format_description::well_known::Rfc3339;
 use tokio_postgres::error::SqlState;
 
 #[derive(Deserialize)]
@@ -57,9 +57,7 @@ fn utc(value: Option<Timestamp>) -> Result<Option<String>, ErrorCode> {
     // DB から UTC で読み戻すときにも共通日時の年の範囲に収める。
     value
         .map(|t| {
-            t.as_datetime()
-                .checked_to_offset(UtcOffset::UTC)
-                .filter(|dt| (1..=9999).contains(&dt.year()))
+            t.checked_utc()
                 .ok_or(InvalidInput)?
                 .format(&Rfc3339)
                 .map_err(|_| InvalidInput)
