@@ -1,7 +1,8 @@
 import { isId, type Evidence, type Period, type Scope, type SourceVersion, type Version } from './contract.ts';
 import { consistentUnitCosts, matchesResult, quantity, type Basis, type UnitCost } from './unit-cost.ts';
 import { sameVersion, validText } from './model.ts';
-import { actionTime, canAppend, lastAction, readableYear, validActionNote, type ActionEvent, type ActionHistory } from './actions.ts';
+import { parseOutcomes } from './outcomes.ts';
+import { actionTime, sourceTime, timestamp, canAppend, lastAction, compareTime, validActionNote, type ActionEvent, type ActionHistory } from './actions.ts';
 import {
   assessments, changes, editorKey, fields, memoKey, sameSources,
   type Count, type Memo, type Observation, type References, type SheetDraft, type SheetPurpose, type SheetVersion, type SheetWork,
@@ -147,26 +148,6 @@ function matchesDraft(draft: unknown, refs: References): draft is SheetDraft {
     && Array.isArray(source_versions) && source_versions.every(source) && sameSources(source_versions, refs.evidence);
 }
 
-// 資料の日時は記載されたオフセットで年と暦日を検査する。
-function sourceTime(value: unknown): value is string {
-  if (typeof value !== 'string'
-    || !/^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,6})?(?:Z|[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00))$/.test(value)
-    || value.startsWith('0000-') || value.endsWith('-00:00') || !Number.isFinite(actionTime(value).second)) return false;
-  const day = value.slice(0, 10);
-  return new Date(day).toISOString().startsWith(day);
-}
-
-// 施策の履歴は UTC に直した年も範囲内に限る。
-function timestamp(value: unknown): value is string {
-  return sourceTime(value) && readableYear(new Date(actionTime(value).second));
-}
-
-function compareTime(left: string, right: string) {
-  const a = actionTime(left.toUpperCase());
-  const b = actionTime(right.toUpperCase());
-  return a.second - b.second || a.micros - b.micros;
-}
-
 function actionEvent(value: unknown): value is ActionEvent {
   if (!object(value) || Object.keys(value).length !== 9 || !version(value) || !isId(value.action_id)
     || !validActionNote(value.note) || !timestamp(value.recorded_at)) return false;
@@ -238,5 +219,13 @@ export function parseSheet(scope: Scope<SheetPurpose>, result: Record<string, un
   if (latest.comparison && !consistentUnitCosts([latest, ...[...saved.values()].map(item => item.references)])) return;
   const canRecordAction = readActions(result, saved);
   if (canRecordAction === undefined) return;
-  return { scope, objective, latest, memos, drafts: [...saved.values()], canRecordAction };
+  const versions = [...saved.values()];
+  // 旧応答は両欄がない。履歴や許可の片方だけが届いた場合は仕事を表示しない。
+  const legacy = !('can_record_outcome' in result || 'outcomes' in result);
+  const canRecordOutcome = legacy ? false : result.can_record_outcome;
+  if (typeof canRecordOutcome !== 'boolean' || (!legacy && !('actions' in result))) return;
+  const outcomes = legacy ? [] : parseOutcomes(result.outcomes, scope.purpose,
+    versions.flatMap(version => version.actions.flat()));
+  if (!outcomes) return;
+  return { scope, objective, latest, memos, drafts: versions, canRecordAction, outcomes, canRecordOutcome };
 }

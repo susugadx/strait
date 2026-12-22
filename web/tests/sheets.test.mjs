@@ -236,6 +236,31 @@ test('旧応答では施策の追記不可。権限と履歴の片方だけ、�
   await denied();
 });
 
+test('施策と結果の追記許可を分け、旧版や履歴の片落ちで結果の入力を許可しない', async t => {
+  const result = { ...work(acquisition, memo(1)), can_record_action: true, actions: [] };
+  mockRead(t, result);
+  const read = () => readWork(token, acquisition);
+  const legacy = await read();
+  assert.deepEqual(legacy.outcomes, []);
+  assert.equal(legacy.canRecordOutcome, false);
+
+  result.can_record_outcome = true;
+  await assert.rejects(read(), { code: 'unavailable' });
+  delete result.can_record_outcome;
+  result.outcomes = [];
+  await assert.rejects(read(), { code: 'unavailable' });
+  result.can_record_outcome = 'true';
+  await assert.rejects(read(), { code: 'unavailable' });
+  result.can_record_outcome = true;
+  result.can_record_action = false;
+  const current = await read();
+  assert.equal(current.canRecordAction, false);
+  assert.equal(current.canRecordOutcome, true);
+  delete result.actions;
+  delete result.can_record_action;
+  await assert.rejects(read(), { code: 'unavailable' });
+});
+
 test('同一時刻でも受付順で施策をまとめ、版ごとに最新の判断の期日だけを判定', async t => {
   const second = { ...articleId, revision: 2 };
   const drafts = [articleId, second, other].map(id => saved(id, article, memo(1)));

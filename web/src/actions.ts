@@ -93,6 +93,26 @@ export function reviewField(disposition: Disposition) {
   return disposition === 'deferred' ? 'deadline' : 'review';
 }
 
+// 資料の日時は記載されたオフセットで年と暦日を検査する。
+export function sourceTime(value: unknown): value is string {
+  if (typeof value !== 'string'
+    || !/^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,6})?(?:Z|[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00))$/.test(value)
+    || value.startsWith('0000-') || value.endsWith('-00:00') || !Number.isFinite(actionTime(value).second)) return false;
+  const day = value.slice(0, 10);
+  return new Date(day).toISOString().startsWith(day);
+}
+
+// 施策の履歴は UTC に直した年も範囲内に限る。
+export function timestamp(value: unknown): value is string {
+  return sourceTime(value) && readableYear(new Date(actionTime(value).second));
+}
+
+export function compareTime(left: string, right: string) {
+  const a = actionTime(left.toUpperCase());
+  const b = actionTime(right.toUpperCase());
+  return a.second - b.second || a.micros - b.micros;
+}
+
 export function readableYear(date: Date) {
   const year = date.getUTCFullYear();
   return year >= 1 && year <= 9999;
