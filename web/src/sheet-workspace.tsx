@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { reviewTime } from './actions.ts';
+import { ManuscriptPanel } from './manuscript-panel.tsx';
 import { ReportExport } from './report-export.tsx';
 import { useOutcomeEditor } from './outcome-desk.tsx';
 import { ActionDesk, ActionSummary, useActionEditor } from './action-desk.tsx';
@@ -298,6 +299,9 @@ export function SheetWorkspace({ work, ...connection }: Connection & { work: She
           {saved && <ActionDesk saved={saved} work={work} editor={actionEditor} outcomeEditor={outcomeEditor} frozen={frozen} submit={submit}
             now={now} clearNotice={clearNotice} message={actionNotice && message} />}
         </section>
+        {!frozen && saved && acquisition && <ManuscriptPanel key={key} token={connection.token}
+          work={work} saved={saved} frozen={frozen} onCheck={clearStopped}
+          onMismatch={() => stopExport('原稿の出力')} />}
         {!frozen && saved && kind === 'report' && <ReportExport key={key} token={connection.token}
           work={work} saved={saved} frozen={frozen} onCheck={clearStopped}
           onMismatch={() => stopExport('比較データの出力')} />}

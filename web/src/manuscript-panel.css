@@ -1,0 +1,33 @@
+.manuscript-panel {
+  grid-column: 1 / -1;
+  padding: clamp(15px, 2vw, 24px);
+  color: var(--muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.manuscript-panel .panel-heading { flex-wrap: wrap; gap: 7px 12px; }
+.manuscript-panel > p:not(:empty), .manuscript-actions, .manuscript-manual { margin-top: 12px; }
+.manuscript-actions { display: flex; flex-wrap: wrap; gap: 7px; }
+
+.manuscript-preview {
+  margin-top: 17px;
+  padding-top: 14px;
+  border-top: 1px solid var(--rule);
+}
+
+.manuscript-preview h3, .manuscript-manual h3 { color: var(--navy); font-weight: 750; }
+
+.manuscript-text {
+  max-height: 22rem;
+  margin-top: 8px;
+  padding: 12px;
+  overflow: auto;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  background: #f5f8fe;
+  color: var(--navy);
+  white-space: pre-wrap;
+}
+
+.manuscript-manual button { margin-top: 8px; }

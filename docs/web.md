@@ -39,6 +39,10 @@ python3 -B tests/browser/demo.py server/target/debug
 
 [実受付1件当たりの費用](unit-cost.md)がある顧客報告では、後期の比較の下に単価を表示する。「単価の出典・定義・利用条件」から、費用と実受付の両方の出典を確認できる。整数で割り切れないときは余りも表示する。実受付がゼロなら単価は算出不可で、未取得とは異なる。「単価の出典・定義・利用条件」と同じ明細と計算結果を[CSV に保存](unit-export.md)できる。明細を持たない従来の資料ではこの欄は表示しない。
 
+### 自社集客の原稿を取り出す
+
+[保存版の出力](acquisition.md#保存版の出力)は架空の資料を使った社内作業に限る。ブラウザー試験では Markdown を保存し、クリップボードへの書込みはブラウザー内で模擬する。OS のクリップボードを読み書きしない。
+
 ## 実施した施策の結果を残す
 
 自社集客か顧客運用の起動コマンドの末尾に `--outcomes` を追加する。架空の仕事への[結果の追記](outcomes.md)だけを追加で許可する。起動時に指定しなければ、施策を記録できる場合でも結果は閲覧だけになる。
@@ -92,6 +96,7 @@ python3 -B tests/browser/demo.py server/target/debug sales --research
 python3 -B tests/browser/sales.py server/target/debug
 python3 -B tests/browser/research.py server/target/debug
 python3 -B tests/browser/publications.py server/target/debug
+python3 -B tests/browser/manuscript.py server/target/debug
 python3 -B tests/browser/actions.py server/target/debug
 python3 -B tests/browser/outcomes.py server/target/debug
 python3 -B tests/browser/exports.py server/target/debug
