@@ -25,6 +25,8 @@ class Forecast:
     candidate: Prediction | None = None
     reason: str | None = None
     kind: str = "forecast"
+    missing_recent_actuals: bool = False
+    start_too_late: bool = False
 
 
 def _fit(method: str, training: tuple[Observation, ...]) -> Prediction:
@@ -40,15 +42,19 @@ def forecast(history: Snapshot, period: Period) -> Forecast:
         raise ValueError("forecast history and availability must precede the evaluation period")
 
     last_three = history.measured[-3:]
-    if (
-        # 発行前の直近3日を使い、発行時点ですでに始まった日は採点から外す。
+    missing_recent_actuals = (
         history.as_of.date() - history.period.end != timedelta(days=1)
-        or forecast_start - history.as_of >= timedelta(days=1)
         or len(last_three) != 3
         or last_three[-1].day != history.period.end
         or last_three[-1].day - last_three[0].day != timedelta(days=2)
-    ):
-        return Forecast(history, period, reason="three_latest_actuals_required")
+    )
+    start_too_late = forecast_start - history.as_of >= timedelta(days=1)
+    if missing_recent_actuals or start_too_late:
+        # 既存の保留理由を保ち、同時に起き得る二つの不足を発行時点で区別する。
+        return Forecast(
+            history, period, reason="three_latest_actuals_required",
+            missing_recent_actuals=missing_recent_actuals, start_too_late=start_too_late,
+        )
     return Forecast(
         history,
         period,
@@ -74,12 +80,13 @@ class Evaluation:
     candidate: Error | None = None
     reason: str | None = None
     method: str = "matched_daily_mae_v1"
+    candidate_worse: bool | None = None
 
 
-def _score(prediction: Prediction, observed: tuple[Observation, ...]) -> Error:
+def _score(prediction: Prediction, observed: tuple[Observation, ...]) -> tuple[Error, Fraction]:
     started = perf_counter_ns()
     error = mean(abs(Fraction(row.value) - prediction.daily_value) for row in observed)
-    return Error(prediction.method, result_number(error), len(observed), perf_counter_ns() - started)
+    return Error(prediction.method, result_number(error), len(observed), perf_counter_ns() - started), error
 
 
 def evaluate(prediction: Forecast, actuals: Snapshot) -> Evaluation:
@@ -93,10 +100,14 @@ def evaluate(prediction: Forecast, actuals: Snapshot) -> Evaluation:
     observed = actuals.measured
     if not observed:
         return Evaluation(prediction, actuals, actuals.period.length, reason="actuals_unavailable")
+    baseline, baseline_error = _score(prediction.baseline, observed)
+    candidate, candidate_error = _score(prediction.candidate, observed)
+    # 表示用の浮動小数点では区別できない差も、同じ実測日の採点値で判定する。
     return Evaluation(
         prediction,
         actuals,
         actuals.period.length - len(observed),
-        baseline=_score(prediction.baseline, observed),
-        candidate=_score(prediction.candidate, observed),
+        baseline=baseline,
+        candidate=candidate,
+        candidate_worse=candidate_error > baseline_error,
     )

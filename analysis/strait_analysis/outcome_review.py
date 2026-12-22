@@ -49,8 +49,8 @@ def _period(start: str, end: str, zone: str) -> tuple[datetime, datetime, str]:
 
 
 @dataclass(frozen=True)
-class Target:
-    """観測を登録する前に決めた原稿・報告版と、期間全体の目標件数。"""
+class Implementation:
+    """同じ版から実施した複数の施策を実施 ID で区別する。"""
 
     business_id: str
     purpose: str
@@ -58,6 +58,19 @@ class Target:
     artifact_id: str
     revision: int
     implementation_id: str
+
+    def __post_init__(self) -> None:
+        for key in (self.business_id, self.work_id, self.artifact_id, self.implementation_id):
+            _require_id(key)
+        _require_revision(self.revision)
+        if not isinstance(self.purpose, str) or self.purpose not in _KINDS:
+            raise ValueError("unsupported purpose")
+
+
+@dataclass(frozen=True)
+class Target(Implementation):
+    """観測を登録する前に決めた原稿・報告版と、期間全体の目標件数。"""
+
     outcome_id: str
     metric: str
     start_at: str
@@ -66,11 +79,8 @@ class Target:
     goal: int
 
     def __post_init__(self) -> None:
-        for key in (self.business_id, self.work_id, self.artifact_id, self.implementation_id, self.outcome_id):
-            _require_id(key)
-        _require_revision(self.revision)
-        if not isinstance(self.purpose, str) or self.purpose not in _KINDS:
-            raise ValueError("unsupported purpose")
+        super().__post_init__()
+        _require_id(self.outcome_id)
         if self.metric not in ("visits", "receptions") or type(self.goal) is not int or self.goal < 0:
             raise ValueError("expected a nonnegative count target")
         _period(self.start_at, self.end_at, self.time_zone)
@@ -89,7 +99,7 @@ class Review:
     observed_at: str | None = None
 
 
-def _check_implementation(target: Target, work: dict, start: datetime) -> None:
+def _find_implementation(target: Implementation, work: dict) -> dict:
     scope = {"business_id": target.business_id, "purpose": target.purpose, "work_id": target.work_id}
     if work["operation"] != "read_work" or work["scope"] != scope:
         raise ValueError("work mismatch")
@@ -105,8 +115,7 @@ def _check_implementation(target: Target, work: dict, start: datetime) -> None:
     actions = [row for row in work["actions"] if row["implementation_id"] == target.implementation_id]
     if len(actions) != 1 or actions[0]["disposition"] != "accepted" or not same_version(actions[0]):
         raise ValueError("implementation mismatch")
-    if _instant(actions[0]["performed_at"]) > start:
-        raise ValueError("period starts before implementation")
+    return actions[0]
 
 
 def _review(target: Target, row: dict) -> Review:
@@ -138,7 +147,9 @@ def compare(target: Target, work: dict, *, revision: int | None = None) -> Revie
     selected = None
     expected = 1
     try:
-        _check_implementation(target, work, period[0])
+        action = _find_implementation(target, work)
+        if _instant(action["performed_at"]) > period[0]:
+            raise ValueError("period starts before implementation")
         for row in work["outcomes"]:
             _require_id(row["outcome_id"])
             if row["outcome_id"] != target.outcome_id:
