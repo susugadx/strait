@@ -1,5 +1,8 @@
 //! 許可済みの一つの仕事の明細を検査する。認可、ファイル操作、永続化は行わない。
+pub mod checkpoint;
 mod file;
+pub mod publication;
+pub mod report;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use strait_contract::{Finality, Id, Period, Revision, SourceRef, Timestamp, WorkScope};
