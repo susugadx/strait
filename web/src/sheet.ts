@@ -1,4 +1,5 @@
 import type { Evidence, Period, SaveDraft, Scope, SourceVersion, Version } from './contract.ts';
+import type { Outcome } from './outcomes.ts';
 import type { ActionHistory } from './actions.ts';
 import type { UnitCost, UnitCostSources } from './unit-cost.ts';
 import { sameVersion, validText } from './model.ts';
@@ -73,6 +74,8 @@ export interface Memo {
 
 export interface SheetWork {
   canRecordAction: boolean;
+  canRecordOutcome: boolean;
+  outcomes: Outcome[];
   memos: Memo[];
   scope: Scope<SheetPurpose>;
   objective: string;

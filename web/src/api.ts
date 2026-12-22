@@ -2,6 +2,7 @@ import type { ContactEvent, RecordContact, SaveDraft, Scope, Version, Work } fro
 import { isId } from './contract.ts';
 import type { SheetPurpose, SheetSave, SheetWork } from './sheet.ts';
 import { parseSheet } from './read-sheet.ts';
+import type { RecordOutcome } from './outcomes.ts';
 import type { RecordAction } from './actions.ts';
 
 const tokenKey = 'strait.web.bearer';
@@ -50,7 +51,7 @@ function unavailable(): never {
   throw new ApiError('unavailable');
 }
 
-type OperationPath = '/api/work' | '/api/contact' | '/api/action' | '/api/research';
+type OperationPath = '/api/work' | '/api/contact' | '/api/action' | '/api/outcome' | '/api/research';
 
 async function post(token: string, path: '/api/context' | OperationPath, input: object, signal?: AbortSignal) {
   const timeout = AbortSignal.timeout(15_000);
@@ -163,6 +164,15 @@ export function readContacts(token: string, scope: Scope, signal?: AbortSignal) 
 
 export function recordContact(token: string, request: RecordContact) {
   return requestContacts(token, request);
+}
+
+export async function recordOutcome(token: string, request: RecordOutcome) {
+  const result = await resultOf(token, '/api/outcome', request);
+  if (result?.operation !== 'record_outcome' || !matchesScope(result.scope, request.scope)
+    || result.request_id !== request.request_id || result.implementation_id !== request.implementation_id
+    || result.outcome_id !== request.outcome_id || result.revision !== request.expected_revision + 1) {
+    return unavailable();
+  }
 }
 
 export async function recordAction(token: string, request: RecordAction) {

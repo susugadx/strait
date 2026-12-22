@@ -39,6 +39,15 @@ python3 -B tests/browser/demo.py server/target/debug
 
 [実受付1件当たりの費用](unit-cost.md)がある顧客報告では、後期の比較の下に単価を表示する。「単価の出典・定義・利用条件」から、費用と実受付の両方の出典を確認できる。整数で割り切れないときは余りも表示する。実受付がゼロなら単価は算出不可で、未取得とは異なる。「単価の出典・定義・利用条件」と同じ明細と計算結果を[CSV に保存](unit-export.md)できる。明細を持たない従来の資料ではこの欄は表示しない。
 
+## 実施した施策の結果を残す
+
+自社集客か顧客運用の起動コマンドの末尾に `--outcomes` を追加する。架空の仕事への[結果の追記](outcomes.md)だけを追加で許可する。起動時に指定しなければ、施策を記録できる場合でも結果は閲覧だけになる。
+
+1. 原稿や報告を保存し、その版で施策を実施済みと記録する。架空の実施日時を、確認する期間の開始より前にする。
+2. 施策の「新しい結果を記録」で指標を選び、開始・終了と観測資料の UTC からの固定時差を指定する。端末で現在使っている時差は自動入力されない。開始を含み、終了を含まない。開始と終了の秒欄は、空欄なら0秒。例えば `15.000001` とすると、その分の15秒と1マイクロ秒を指定できる。期間の途中で時差が変わるときは、範囲を分けて記録する。
+3. 入手できていなければ「未取得」を選び、理由を書く。後から台帳を確認したら「訂正する」で、例えば「確定」の0件に訂正する。訂正前の状態は注記と出典とともに残る。
+4. 実施と結果は保存した版で確認する。入力中に別の訂正が保存された場合、前の版の未保存分は内容を確認してから手動で反映する。観測だけでは施策の効果を断定できない。
+
 ## 営業
 
 1. 地域と業種で候補を絞り、各社の確認日、根拠、未確認点を見比べる。これは取込済みの候補に対する絞り込み。
@@ -84,6 +93,7 @@ python3 -B tests/browser/sales.py server/target/debug
 python3 -B tests/browser/research.py server/target/debug
 python3 -B tests/browser/publications.py server/target/debug
 python3 -B tests/browser/actions.py server/target/debug
+python3 -B tests/browser/outcomes.py server/target/debug
 python3 -B tests/browser/exports.py server/target/debug
 python3 -B tests/browser/unit_cost.py server/target/debug
 ```
@@ -91,6 +101,8 @@ python3 -B tests/browser/unit_cost.py server/target/debug
 [試験](../tests/browser/sales.py)は隔離 DB を用意し、[ブラウザー操作](../tests/browser/sales.mjs)の途中で専用 MCP に引き継ぐ。1440 px と 375 px の Chromium で確認する。保存と接触記録の確定後に応答だけを遮断し、同じ要求の再送、履歴、訂正、再起動、撤回、画面からの外部リクエストがないことを確認する。
 
 [集客と報告の試験](../tests/browser/publications.py)では、[ブラウザーで入力](../tests/browser/publications.mjs)した原稿を専用 MCP と照合する。1440 px で応答を失った保存を再試行し、訂正後は 375 px で再開する。公開・外部送信を行わず、引用した出典、元記事、旧版・改訂版と撤回後の非表示を確認する。
+
+[観測の試験](../tests/browser/outcomes.py)では、両業務で旧版の実施へ結果を追加する。応答を失ったときの再送、訂正、改訂版への切替、追記と閲覧の撤回を専用 MCP と照合する。
 
 [単価の試験](../tests/browser/unit_cost.py)では、専用 MCP で読み取った金額と資料版を [375 px のブラウザー](../tests/browser/unit-cost.mjs)で照合する。費用と実受付の両方で値・確度・期間と時差を確認し、同じ出典版の内容が異なる応答は表示しない。正常に表示した後の再読込で、保存済み報告が引用した前期の件数だけを試験側で変更する。直前の数値・明細が消え、再試行で元に戻ることを確認する。[単価 CSV の検査](../tests/browser/unit-download.mjs)で、実際にダウンロードした9件のファイルを全40列、同じ仕事の専用 MCP の応答と照合する。資料の切替、表示後の訂正、閲覧の撤回では保存を中止する。保存した報告と最新の資料を行き来しても資料の訂正だけでは報告の本文が変わらず、閲覧を撤回した後の読取で内容が消えることを確かめる。
 

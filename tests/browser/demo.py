@@ -16,7 +16,10 @@ def main():
     parser.add_argument("binaries", help="ビルド済みのサーバーがあるディレクトリ")
     parser.add_argument("purpose", nargs="?", choices=("sales", "acquisition", "client_operations"), default="sales")
     parser.add_argument("--research", action="store_true", help="営業の追加調査の受付と内部確認を試す")
+    parser.add_argument("--outcomes", action="store_true", help="集客・報告で実施後の結果の追記を試す")
     args = parser.parse_args()
+    if args.outcomes and args.purpose == "sales":
+        parser.error("--outcomes は自社集客か顧客運用の架空例だけで使えます。")
     if args.research and args.purpose != "sales":
         parser.error("--research は営業の架空例だけで使えます。")
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
@@ -28,6 +31,10 @@ def main():
         scope = None if args.purpose == "sales" else configure(lab, args.purpose)
         if scope is not None:
             allow_actions(lab, scope)
+            if args.outcomes:
+                from outcome_store import allow as allow_outcomes
+
+                allow_outcomes(lab, args.purpose)
         if args.research:
             prepare_research(lab)
         interact(lab, scope, args.research)

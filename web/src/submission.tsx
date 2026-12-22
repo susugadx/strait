@@ -1,8 +1,9 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { ApiError, recordAction, recordContact, saveDraft } from './api.ts';
+import type { RecordOutcome } from './outcomes.ts';
+import { ApiError, recordOutcome, recordAction, recordContact, saveDraft } from './api.ts';
 import type { RecordAction } from './actions.ts';
 import type { Change, Version } from './contract.ts';
-import type { SheetSave } from './sheet.ts';
+import type { SheetSave, SheetWork } from './sheet.ts';
 
 export interface Connection {
   token: string;
@@ -10,11 +11,11 @@ export interface Connection {
   reload: () => Promise<unknown>;
 }
 
-type Write = Change | SheetSave | RecordAction;
-type Notice = { text: string; error: boolean; action: boolean; checkPerformed?: boolean };
+type Write = Change | SheetSave | RecordAction | RecordOutcome;
+type Notice = { text: string; error: boolean; action: boolean; checkTime?: 'action' | 'outcome' };
 
 // 保存と手動の再取得を直列化する。結果不明時に送れるのは元の要求だけ。
-export function useSubmission({ token, activity, reload }: Connection, onSaved: (version: Version) => void, onRecorded: () => void, canRecordAction = false) {
+export function useSubmission({ token, activity, reload }: Connection, onSaved: (version: Version) => void, onRecorded: (operation: 'record_contact' | 'record_action' | 'record_outcome') => void, access?: Pick<SheetWork, 'canRecordAction' | 'canRecordOutcome'>) {
   const inFlight = useRef(false);
   const [busy, setBusy] = useState(false);
   const [retry, setRetry] = useState<Write | null>(null);
@@ -46,7 +47,7 @@ export function useSubmission({ token, activity, reload }: Connection, onSaved: 
 
   async function submit(change: Write) {
     if (inFlight.current || activity || (retry && retry !== change)) return;
-    const action = change.operation === 'record_action';
+    const action = change.operation === 'record_action' || change.operation === 'record_outcome';
     inFlight.current = true;
     setBusy(true);
     setNotice(null);
@@ -57,10 +58,16 @@ export function useSubmission({ token, activity, reload }: Connection, onSaved: 
           onSaved(version);
           setNotice({ text: `下書きを保存しました · 第 ${version.revision} 版`, error: false, action });
         } else {
-          if (action) await recordAction(token, change);
+          if (change.operation === 'record_action') await recordAction(token, change);
+          else if (change.operation === 'record_outcome') await recordOutcome(token, change);
           else await recordContact(token, change);
-          onRecorded();
-          setNotice({ text: action ? '施策を記録しました' : '接触結果を記録しました', error: false, action });
+          onRecorded(change.operation);
+          const text = {
+            record_action: '施策を記録しました',
+            record_outcome: '施策の結果を記録しました',
+            record_contact: '接触結果を記録しました',
+          }[change.operation];
+          setNotice({ text, error: false, action });
         }
         setRetry(null);
       } catch (error) {
@@ -77,9 +84,13 @@ export function useSubmission({ token, activity, reload }: Connection, onSaved: 
           conflict: '仕事が更新されています。最新の情報を読み込んでから編集してください。',
           denied: 'この操作は許可されていません。保存版と履歴を確認してください。',
         }[error.code];
-        // 「denied」は実施日時が記録時点より未来でも返る。再読込後の許可を見て案内する。
-        const checkPerformed = error.code === 'denied' && action && change.disposition === 'accepted';
-        setNotice({ text, error: true, action, checkPerformed });
+        // 未来の実施日時や終了日時でも denied になる。再取得した許可に応じて入力の確認を促す。
+        let checkTime: Notice['checkTime'];
+        if (error.code === 'denied') {
+          if (change.operation === 'record_action' && change.disposition === 'accepted') checkTime = 'action';
+          if (change.operation === 'record_outcome' && change.expected_revision === 0) checkTime = 'outcome';
+        }
+        setNotice({ text, error: true, action, checkTime });
         if (action) resumeAt.current = 'action-notice';
         // 施策では資料の定義変更による拒否でも仕事全体が比較不能になり得る。
         if (!action && error.code !== 'denied') return;
@@ -93,11 +104,17 @@ export function useSubmission({ token, activity, reload }: Connection, onSaved: 
     }
   }
 
+  let noticeMessage = notice?.text;
+  if (notice?.checkTime === 'action' && access?.canRecordAction) {
+    noticeMessage = '施策を記録できませんでした。実施日時がサーバーの現在時刻より先になっていないか、端末の時計と保存版を確認してください。';
+  }
+  if (notice?.checkTime === 'outcome' && access?.canRecordOutcome) {
+    noticeMessage = '結果を記録できませんでした。観測の終了日時と時差を確認し、サーバーの現在時刻より先なら期間が終わってから記録してください。';
+  }
+
   const message = notice && <div className={notice.error ? 'notice error' : 'notice'} role={notice.error ? 'alert' : 'status'}
     id={notice.action ? 'action-notice' : undefined} tabIndex={-1}>
-    {notice.checkPerformed && canRecordAction
-      ? '施策を記録できませんでした。実施日時がサーバーの現在時刻より先になっていないか、端末の時計と保存版を確認してください。'
-      : notice.text}
+    {noticeMessage}
     {retry && <button id="retry-write" className="button secondary" type="button" disabled={busy} onClick={() => void submit(retry)}>
       同じ内容で再試行
     </button>}

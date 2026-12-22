@@ -1,4 +1,6 @@
 import { useLayoutEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { OutcomeDesk, type useOutcomeEditor } from './outcome-desk.tsx';
+import type { RecordOutcome } from './outcomes.ts';
 import { actionClock, actionTimeLabel, buildAction, isDue, judgments, lastAction, reviewField, startAction, type ActionEdit, type ActionHistory, type RecordAction } from './actions.ts';
 import { displayId, draftLabel, isLatest } from './model.ts';
 import { kindOf, kinds, type SheetVersion, type SheetWork } from './sheet.ts';
@@ -61,9 +63,10 @@ interface DeskProps {
   saved: SheetVersion;
   work: SheetWork;
   editor: ReturnType<typeof useActionEditor>;
+  outcomeEditor: ReturnType<typeof useOutcomeEditor>;
   frozen: boolean;
   clearNotice: () => void;
-  submit: (change: RecordAction) => Promise<void>;
+  submit: (change: RecordAction | RecordOutcome) => Promise<void>;
   message: ReactNode;
   now: number;
 }
@@ -183,6 +186,9 @@ export function ActionDesk(desk: DeskProps) {
       const unsaved = editor.get(action_id);
       return <article key={action_id} tabIndex={-1} data-testid="action-item" data-action-id={action_id} data-disposition={disposition}>
         <History clock={clock} history={history} now={now} id={displayId(action_id, ids)} />
+        {disposition === 'accepted' && <OutcomeDesk event={lastAction(history)} scope={work.scope}
+          allowed={work.canRecordOutcome} editor={desk.outcomeEditor} history={work.outcomes}
+          frozen={frozen} clearNotice={clearNotice} submit={desk.submit} />}
         {disposition === 'deferred' ? controls(action_id) : unsaved && work.canRecordAction &&
           <UnsavedAction edit={unsaved} frozen={frozen} discard={() => {
             if (editor.target === action_id) clearNotice();

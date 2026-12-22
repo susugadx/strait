@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { reviewTime } from './actions.ts';
 import { ReportExport } from './report-export.tsx';
+import { useOutcomeEditor } from './outcome-desk.tsx';
 import { ActionDesk, ActionSummary, useActionEditor } from './action-desk.tsx';
 import { draftLabel, isLatest, sameVersion, validText } from './model.ts';
 import { ReferenceDetails } from './references.tsx';
@@ -72,6 +73,7 @@ export function SheetWorkspace({ work, ...connection }: Connection & { work: She
   const clearStopped = () => setStopped(undefined);
   const key = editorKey(selection);
   const actionEditor = useActionEditor(key);
+  const outcomeEditor = useOutcomeEditor(key);
   const now = useReviewTime(work);
   const edit = edits[key];
   const sheet = resolveSheet(work, selection, edit);
@@ -83,10 +85,14 @@ export function SheetWorkspace({ work, ...connection }: Connection & { work: She
   const { frozen, message, actionNotice, submit, refresh, clearNotice } = useSubmission(connection, version => {
     setEdits(all => ({ ...all, [key]: undefined }));
     actionEditor.close();
+    outcomeEditor.close();
     setSelection(version);
     clearStopped();
     setValidation(false);
-  }, actionEditor.discard, work.canRecordAction);
+  }, operation => {
+    if (operation === 'record_outcome') outcomeEditor.discard();
+    else actionEditor.discard();
+  }, work);
 
   function stopExport(operation: string) {
     setStopped(operation);
@@ -96,6 +102,7 @@ export function SheetWorkspace({ work, ...connection }: Connection & { work: She
   function choose(next: Selection) {
     if (frozen) return;
     actionEditor.close();
+    outcomeEditor.close();
     setSelection(next);
     clearStopped();
     setValidation(false);
@@ -288,7 +295,7 @@ export function SheetWorkspace({ work, ...connection }: Connection & { work: She
           <button className="button secondary" data-testid="new-draft" disabled={frozen} onClick={() => choose('new')}>
             ＋ {acquisition ? '新しい記事' : '新しい報告'}{edits.new && '（編集中）'}
           </button>
-          {saved && <ActionDesk saved={saved} work={work} editor={actionEditor} frozen={frozen} submit={submit}
+          {saved && <ActionDesk saved={saved} work={work} editor={actionEditor} outcomeEditor={outcomeEditor} frozen={frozen} submit={submit}
             now={now} clearNotice={clearNotice} message={actionNotice && message} />}
         </section>
         {!frozen && saved && kind === 'report' && <ReportExport key={key} token={connection.token}
