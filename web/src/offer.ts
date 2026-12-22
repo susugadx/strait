@@ -1,7 +1,7 @@
-import { compareTime, sourceTime } from './actions.ts';
-import { isId, type Evidence, type Scope, type SourceVersion, type Version, type Work } from './contract.ts';
+import { revisionNumber, sourceVersion, text, validEvidence } from './sales-evidence.ts';
+import { isId, type Evidence, type Scope, type Version, type Work } from './contract.ts';
 import { citation, section } from './markdown.ts';
-import { sameVersion, validText } from './model.ts';
+import { sameVersion } from './model.ts';
 import { sameSources } from './sheet.ts';
 
 export type Offer = {
@@ -14,34 +14,6 @@ export type Offer = {
   body: string;
   refs: ReturnType<typeof evidenceDetails>[];
 };
-
-function revisionNumber(value: number) {
-  return Number.isInteger(value) && value > 0 && value <= 2147483647;
-}
-
-function sourceVersion(value: SourceVersion) {
-  return isId(value?.source_id) && revisionNumber(value.revision);
-}
-
-function text(value: unknown): value is string {
-  return typeof value === 'string' && validText(value);
-}
-
-function evidenceTime(value: unknown): value is string {
-  return typeof value === 'string' && sourceTime(value.toUpperCase());
-}
-
-function validEvidence(item: Evidence) {
-  if (!item || !sourceVersion(item.source) || !evidenceTime(item.acquired_at)
-    || !text(item.locator) || !text(item.usage_terms)
-    || (item.published_at !== null && !evidenceTime(item.published_at))) return false;
-  const period = item.period;
-  if (period === null) return true;
-  const offset = (stamp: string) => stamp.toUpperCase().replace(/Z$/, '+00:00').slice(-6);
-  return !!period && evidenceTime(period.start_at) && evidenceTime(period.end_at)
-    && period.time_zone === offset(period.start_at) && period.time_zone === offset(period.end_at)
-    && compareTime(period.start_at, period.end_at) < 0;
-}
 
 // 出力しない出典項目も、操作直前の再読取で同じ資料を確認するために保持する。
 function evidenceDetails({ source, acquired_at, published_at, period, locator, usage_terms }: Evidence) {
