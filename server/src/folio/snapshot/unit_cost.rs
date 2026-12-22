@@ -1,7 +1,7 @@
 use super::*;
 use report::unit_cost::{Input, calculate};
 
-fn observation(source: &Material) -> Result<report::Observation, ErrorCode> {
+pub(super) fn observation(source: &Material) -> Result<report::Observation, ErrorCode> {
     let value: report::Observation =
         serde_json::from_value(source.content.clone()).map_err(|_| Denied)?;
     if source.evidence.locator.as_str() != "架空の受付集計"

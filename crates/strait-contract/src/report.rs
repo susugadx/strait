@@ -78,6 +78,21 @@ impl Observation {
         self.0.period
     }
 
+    pub fn event_definition(&self) -> &Text {
+        &self.0.event_definition
+    }
+
+    pub fn reception_definition(&self) -> &Text {
+        &self.0.reception_definition
+    }
+
+    pub fn events(&self) -> Option<u64> {
+        match self.0.events {
+            Count::Measured { value } => Some(value.0),
+            Count::NotAcquired {} => None,
+        }
+    }
+
     /// 後期の集計版が指定する費用と受付の出典版。内容の照合には unit_cost::calculate を使う。
     pub fn unit_cost_sources(&self) -> Option<unit_cost::Sources> {
         self.0.unit_cost_sources

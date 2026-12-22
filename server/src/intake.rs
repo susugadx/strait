@@ -1,4 +1,6 @@
-//! 手元の顧客報告用の明細を受領する。集計・報告への反映は行わない。
+//! 手元の明細を受領する。集計の発行には追加の許可が必要になる。
+mod publication;
+
 use crate::{
     access::{authorized, uuid},
     local::{Context, connect},
@@ -129,7 +131,7 @@ fn receive(
     data: &Import<'_>,
     generation: i64,
     saved: Option<&[u8]>,
-) -> Result<(Vec<u8>, Value), ErrorCode> {
+) -> Result<(Intake, Value), ErrorCode> {
     let definitions = plan()?;
     let sources = definitions.map(|d| d.source_id);
     let expected = expected_sources(&sources, &data.expected)?;
@@ -163,12 +165,12 @@ fn receive(
             held,
         },
     );
-    let bytes = checkpoint::save(&intake, scope, &definitions).map_err(|_| Unavailable)?;
-    Ok((bytes, response))
+    Ok((intake, response))
 }
 
 fn db_error(error: tokio_postgres::Error) -> ErrorCode {
     match error.code() {
+        Some(&SqlState::INSUFFICIENT_PRIVILEGE) => Denied,
         Some(&SqlState::RAISE_EXCEPTION) => Conflict,
         _ => Unavailable,
     }
@@ -229,7 +231,15 @@ pub(super) async fn execute(ctx: &Context, input: &[u8]) -> Result<Value, ErrorC
         tx.commit().await.map_err(|_| Unavailable)?;
         return Ok(response);
     }
-    let (bytes, response) = receive(ctx.scope, &data, generation, saved)?;
+    // 再送は発行しない。新規取込だけ、明細の復元・判定に先立って発行許可を確保する。
+    let publish = publication::ready(&tx).await?;
+    let (mut intake, response) = receive(ctx.scope, &data, generation, saved)?;
+    let change = if publish {
+        Some(publication::prepare(&tx, ctx.scope, &mut intake).await?)
+    } else {
+        None
+    };
+    let bytes = checkpoint::save(&intake, ctx.scope, &plan()?).map_err(|_| Unavailable)?;
     let committed: Option<i64> = tx
         .query_one(
             "SELECT strait_lab.intake_commit($1,$2,$3,$4,$5)",
@@ -247,6 +257,9 @@ pub(super) async fn execute(ctx: &Context, input: &[u8]) -> Result<Value, ErrorC
     if committed.ok_or(Denied)? != generation + 1 {
         return Err(Unavailable);
     }
-    tx.commit().await.map_err(|_| Unavailable)?;
+    if let Some(change) = change {
+        change.apply(&tx, request, generation + 1).await?;
+    }
+    tx.commit().await.map_err(db_error)?;
     Ok(response)
 }

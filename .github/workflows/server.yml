@@ -74,6 +74,9 @@ jobs:
           python3 -B tests/local/unit_cost.py server/target/debug
           python3 -B tests/local/intake_store.py
           python3 -B tests/local/intake.py server/target/debug
+          python3 -B tests/local/publication_store.py
+          python3 -B tests/local/published.py server/target/debug
+          python3 -B tests/local/publication_recovery.py server/target/debug
           python3 -B tests/local/action_store.py server/target/debug
           python3 -B tests/local/actions.py server/target/debug
           python3 -B tests/local/outcome_store.py server/target/debug

@@ -43,6 +43,10 @@ python3 -B tests/browser/demo.py server/target/debug
 
 [保存版の出力](acquisition.md#保存版の出力)は架空の資料を使った社内作業に限る。ブラウザー試験では Markdown を保存し、クリップボードへの書込みはブラウザー内で模擬する。OS のクリップボードを読み書きしない。
 
+## 顧客報告に明細を取り込む
+
+[架空明細の対話デモ](intake-demo.md)で暫定、確定、競合、復帰、訂正を試せる。最新の比較が保留されている間も、保存版の本文と当時の単価を確認できる。受領、比較、保存の手順を混ぜないため、`--intake` は顧客運用だけで単独指定する。
+
 ## 実施した施策の結果を残す
 
 自社集客か顧客運用の起動コマンドの末尾に `--outcomes` を追加する。架空の仕事への[結果の追記](outcomes.md)だけを追加で許可する。起動時に指定しなければ、施策を記録できる場合でも結果は閲覧だけになる。
@@ -101,6 +105,7 @@ python3 -B tests/browser/actions.py server/target/debug
 python3 -B tests/browser/outcomes.py server/target/debug
 python3 -B tests/browser/exports.py server/target/debug
 python3 -B tests/browser/unit_cost.py server/target/debug
+python3 -B tests/browser/published.py server/target/debug
 ```
 
 [試験](../tests/browser/sales.py)は隔離 DB を用意し、[ブラウザー操作](../tests/browser/sales.mjs)の途中で専用 MCP に引き継ぐ。1440 px と 375 px の Chromium で確認する。保存と接触記録の確定後に応答だけを遮断し、同じ要求の再送、履歴、訂正、再起動、撤回、画面からの外部リクエストがないことを確認する。
