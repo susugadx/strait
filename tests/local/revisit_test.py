@@ -41,7 +41,8 @@ def read_both(lab, client, read):
     assert current["scope"] == read["scope"]
     if read["scope"]["purpose"] != "sales":
         assert current["can_record_action"] is True
-        web = recording(web, False)
+        assert current["can_record_outcome"] is False and current["outcomes"] == []
+        web = recording(web, actions=False, outcomes=False)
     assert client.read_work(read["scope"]) == web
     return current
 

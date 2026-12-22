@@ -26,6 +26,8 @@
 
 [共通操作](api.md)と同じ新規・改訂の指定と応答形式を使う。業務別の `draft` は [記事](../crates/strait-contract/tests/fixtures/acquisition/article.json)・[投稿](../crates/strait-contract/tests/fixtures/acquisition/social.json)・[サイト修正案](../crates/strait-contract/tests/fixtures/acquisition/site.json)・[報告](../crates/strait-contract/tests/fixtures/report/draft.json) の例を参照。投稿とサイト修正案の元記事には保存応答の ID と版を使う。
 
+実施後に[手動で記録した観測](outcomes.md)は `outcomes` に全版を返す。`implementation_id` で実施した施策の版をたどる。この記録を最新の資料組や報告の比較値に加えない。
+
 自社集客では `previous_sources` も返す。最新の資料組に含まれる引用可能なメモの旧版で、形式は `sources` の各要素と同じ。候補がないときは空の配列。以前の資料組にしかないメモは、保存済み原稿の引用から確認する。顧客運用ではこのフィールドを返さない。
 
 読取結果の `sources` は最新の資料組で、各要素は出典情報 `evidence` と内容 `content` の組。顧客運用では前期・後期の順。保存版 `drafts` の `cited_sources` と `cited_content` はその原稿が指定した版を指定順に返す。`comparison` は現在の資料と各保存版のそれぞれについて返し、自社集客では null とする。読み戻す際に資料を再取得する外部通信はしない。
@@ -47,7 +49,7 @@ psql -X -v ON_ERROR_STOP=1 -f db/migrations/0006_draft_purposes.sql
 psql -X -v ON_ERROR_STOP=1 -f db/tests/draft_purposes.sql
 ```
 
-旧版の架空例を再利用する場合は、HTTP・専用 MCP で記事や報告を読み書きする前に[隔離 DB を更新](action-store.md#隔離-db-の更新)する。施策を記録しない場合にも必要となる。
+旧版の架空例を再利用する場合は、HTTP・専用 MCP で記事や報告を読み書きする前に[施策の準備](action-store.md#隔離-db-の更新)と[結果の準備](outcome-store.md#隔離-db-の準備)を順に済ませる。施策や結果を記録しない場合にも必要となる。
 
 HTTP 試験では Linux 上に別の隔離 DB を作って全移行と[架空例](../db/fixtures/folio.sql)を適用する。一般利用者としてリポジトリのルートで実行する。
 
