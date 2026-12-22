@@ -2,6 +2,7 @@ mod access;
 mod action;
 mod contact;
 mod discover;
+mod file_report;
 mod folio;
 mod intake;
 mod local;
@@ -10,6 +11,7 @@ mod receipt;
 mod sales;
 mod worker;
 pub use discover::{find_sales, inspect_sales};
+pub use file_report::web_file_report;
 pub use local::{
     execute_local, execute_work, mcp_record_contact, mcp_record_enabled, mcp_save_enabled,
     web_action, web_contacts, web_context, web_intake, web_outcome,

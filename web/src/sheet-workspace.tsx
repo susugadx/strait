@@ -13,6 +13,7 @@ import {
 } from './sheet.ts';
 import { useSubmission, type Connection } from './submission.tsx';
 import { goToSection, Shell } from './workspace.tsx';
+import { FileReportPanel, type FileReportSelection } from './file-report-panel.tsx';
 
 const labels = {
   theme: 'テーマ', rationale: 'テーマの選定理由', demand_hypothesis: '需要の仮説', headline: '見出し',
@@ -91,7 +92,17 @@ export function SheetWorkspace({ work, ...connection }: Connection & { work: She
   const displayed = refs ?? archivePreview;
   const viewingOriginal = originalRefs || !!archivePreview;
   const canOpenNew = !waiting || !!edits.new;
-  const { frozen, message, actionNotice, submit, refresh, clearNotice } = useSubmission(connection, version => {
+  // 照会条件だけを同じ仕事に保持する。再読がすぐ終わる場合も実績は再照会を求める。
+  const [reportSelection, setReportSelection] = useState<FileReportSelection>({
+    medium: 'search_console', specified: false, revisionInput: '',
+  });
+  const [reportKey, setReportKey] = useState(0);
+  function reload() {
+    setReportKey(value => value + 1);
+    return connection.reload();
+  }
+
+  const { frozen, message, actionNotice, submit, refresh, clearNotice } = useSubmission({ ...connection, reload }, version => {
     setEdits(all => ({ ...all, [key]: undefined }));
     actionEditor.close();
     outcomeEditor.close();
@@ -173,6 +184,9 @@ export function SheetWorkspace({ work, ...connection }: Connection & { work: She
       {stopped && <p className="notice error" role="alert" data-testid="export-stopped">
         閲覧許可または資料の一致を確認できなかったため、{stopped}を中止しました。資料を確認してからやり直してください。
       </p>}
+      {acquisition && <FileReportPanel key={reportKey} token={connection.token}
+        selection={reportSelection} onChange={setReportSelection}
+        scope={{ ...work.scope, purpose: 'acquisition' }} onDenied={() => void reload()} />}
       <div className="desk-grid">
         <section id="comparison" className="panel panel-comparison" tabIndex={-1} aria-labelledby="comparison-heading">
           <div className="panel-heading">

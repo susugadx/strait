@@ -51,7 +51,7 @@ function unavailable(): never {
   throw new ApiError('unavailable');
 }
 
-type OperationPath = '/api/work' | '/api/contact' | '/api/action' | '/api/outcome' | '/api/research';
+type OperationPath = '/api/work' | '/api/contact' | '/api/action' | '/api/outcome' | '/api/research' | '/api/file-report';
 
 async function post(token: string, path: '/api/context' | OperationPath, input: object, signal?: AbortSignal) {
   const timeout = AbortSignal.timeout(15_000);

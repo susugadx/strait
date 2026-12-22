@@ -76,6 +76,7 @@ jobs:
           python3 -B tests/local/folio.py server/target/debug
           python3 -B tests/local/unit_cost.py server/target/debug
           python3 -B tests/local/file_reports.py
+          python3.12 -B tests/local/file_read.py server/target/debug
           python3 -B tests/local/intake_store.py
           python3 -B tests/local/intake.py server/target/debug
           python3 -B tests/local/intake_history.py server/target/debug
