@@ -34,6 +34,11 @@ def read_file_days(
     selected = read_file_report(report, history, as_of=as_of, allowed=allowed, evidence=evidence)
     if selected is None:
         return None
+    return _group_file_days(selected)
+
+
+def _group_file_days(selected: FileRevision) -> FileDays:
+    """一つの検証済み版を日付と内訳名で並べる。許可と版の選択は呼び出し側で行う。"""
     totals = {row.day: row for row in selected.totals}
     impressions = {row.day: row for row in selected.site_impressions}
     details: dict[date, list[Observation]] = {}
