@@ -1,16 +1,25 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { readWork } from './api.ts';
+import type { Purpose, SavedDraft, Scope, Version, Work } from './contract.ts';
 import { selectManuscript, type Manuscript } from './manuscript.ts';
+import { selectOffer, type Offer } from './offer.ts';
 import { kinds, versionRef, type SheetVersion, type SheetWork } from './sheet.ts';
 import './manuscript-panel.css';
 
-interface Props {
+type Output = Manuscript | Offer;
+
+interface OutputActions {
   token: string;
-  work: SheetWork;
-  saved: SheetVersion;
   frozen: boolean;
   onCheck: () => void;
   onMismatch: () => Promise<void>;
+}
+
+interface PanelProps extends OutputActions {
+  scope: Scope<Purpose>;
+  version: Version;
+  shown: Output | undefined;
+  readSelected: (signal: AbortSignal) => Promise<Output | undefined>;
 }
 
 const messages = {
@@ -23,7 +32,7 @@ const messages = {
   stopped: '',
 };
 
-function download(markdown: string, kind: 'article' | 'site') {
+function download(markdown: string, kind: Exclude<Output['kind'], 'social'>) {
   const link = document.createElement('a');
   const url = URL.createObjectURL(new Blob([markdown], { type: 'text/markdown;charset=utf-8' }));
   try {
@@ -35,7 +44,7 @@ function download(markdown: string, kind: 'article' | 'site') {
   }
 }
 
-async function copyBody(verified: Promise<Manuscript | undefined>, signal: AbortSignal) {
+async function copyBody(verified: Promise<Output | undefined>, signal: AbortSignal) {
   try {
     const clipboard = navigator.clipboard;
     if (typeof ClipboardItem === 'function' && typeof clipboard?.write === 'function') {
@@ -58,17 +67,31 @@ async function copyBody(verified: Promise<Manuscript | undefined>, signal: Abort
   }
 }
 
-export function ManuscriptPanel({ token, work, saved, frozen, onCheck, onMismatch }: Props) {
+export function ManuscriptPanel({ work, saved, ...actions }: OutputActions & { work: SheetWork; saved: SheetVersion }) {
+  const { scope } = work;
+  const version = versionRef(saved);
+  return <OutputPanel {...actions} scope={scope} version={version}
+    shown={selectManuscript(work, scope, version)}
+    readSelected={async signal => selectManuscript(await readWork(actions.token, scope, signal), scope, version)} />;
+}
+
+export function SalesPanel({ work, saved, ...actions }: OutputActions & { work: Work; saved: SavedDraft }) {
+  const { scope } = work;
+  const version = versionRef(saved);
+  return <OutputPanel {...actions} scope={scope} version={version}
+    shown={selectOffer(work, scope, version)}
+    readSelected={async signal => selectOffer(await readWork(actions.token, scope, signal), scope, version)} />;
+}
+
+function OutputPanel({ token, scope, version, shown, readSelected, frozen, onCheck, onMismatch }: PanelProps) {
   const headingId = useId();
   const previewId = useId();
   const bodyId = useId();
   const manual = useRef<HTMLPreElement>(null);
-  const [preview, setPreview] = useState<Manuscript>();
+  const [preview, setPreview] = useState<Output>();
   const [status, setStatus] = useState<keyof typeof messages>('idle');
   const active = useRef<AbortController | null>(null);
-  const version = versionRef(saved);
-  const { business_id, work_id, purpose } = work.scope;
-  const shown = selectManuscript(work, work.scope, version);
+  const { business_id, work_id, purpose } = scope;
   const signature = JSON.stringify(shown);
 
   // 選択・接続・出力内容が変わったときに、前の照合結果と処理を破棄する。
@@ -90,8 +113,7 @@ export function ManuscriptPanel({ token, work, saved, frozen, onCheck, onMismatc
     onCheck();
     setStatus('checking');
     try {
-      const verified = readWork(token, work.scope, request.signal).then(latest => {
-        const selected = selectManuscript(latest, work.scope, version);
+      const verified = readSelected(request.signal).then(selected => {
         // 選択した保存版から固定順で作った全項目を照合する。
         return selected && JSON.stringify(selected) === JSON.stringify(expected) ? selected : undefined;
       }).catch(() => undefined);
@@ -126,20 +148,24 @@ export function ManuscriptPanel({ token, work, saved, frozen, onCheck, onMismatc
 
   if (!shown || frozen || status === 'stopped') return null;
   const busy = status === 'checking';
+  const sales = shown.kind === 'proposal';
+  const testId = sales ? 'offer' : 'manuscript';
   return <section className="panel manuscript-panel" aria-labelledby={headingId}>
     <div className="panel-heading">
       <div>
-        <h2 id={headingId}>原稿の出力</h2>
-        <p>{kinds[shown.kind]} · 第 {shown.revision} 版</p>
+        <h2 id={headingId}>{sales ? '提案と初回連絡文' : '原稿の出力'}</h2>
+        <p>{sales ? '' : kinds[shown.kind] + ' · '}第 {shown.revision} 版</p>
       </div>
       <span className="pill">社内用</span>
     </div>
-    <p>編集中の内容を出力するには、先に下書きを保存してください。</p>
+    <p>編集中の内容を出力するには、先に下書きを保存してください。{sales && 'この画面からは送信しません。'}</p>
     <div className="manuscript-actions">
-      <button type="button" className="button secondary" data-testid="manuscript-preview"
-        aria-expanded={!!preview} aria-controls={previewId} disabled={busy}
+      <button type="button" className="button secondary" data-testid={testId + '-preview'}
+        aria-expanded={!!preview} aria-controls={previewId} disabled={busy && (!sales || !preview)}
         onClick={() => {
           if (preview) {
+            active.current?.abort();
+            active.current = null;
             setPreview(undefined);
             setStatus('idle');
           } else {
@@ -152,12 +178,18 @@ export function ManuscriptPanel({ token, work, saved, frozen, onCheck, onMismatc
     <div id={previewId} className="manuscript-preview" hidden={!preview}>
       {preview && <>
         <h3>{preview.kind === 'social' ? '投稿本文' : 'Markdownの内容'}</h3>
-        <pre className="manuscript-text" data-testid="manuscript-content" tabIndex={0}>{preview.markdown ?? preview.body}</pre>
+        <pre className="manuscript-text" data-testid={testId + '-content'} tabIndex={0}>{preview.markdown ?? preview.body}</pre>
+        {preview.kind === 'proposal' && <>
+          <h3>初回連絡文</h3>
+          <pre className="manuscript-text" data-testid="offer-outreach" tabIndex={0}>{preview.body}</pre>
+        </>}
         <div className="manuscript-actions">
-          {preview.kind !== 'social' && <button type="button" className="button primary" data-testid="manuscript-save"
+          {preview.kind !== 'social' && <button type="button" className="button primary" data-testid={testId + '-save'}
             disabled={busy} onClick={() => void check('save')}>Markdownを保存</button>}
-          {preview.kind !== 'site' && <button type="button" className="button secondary" data-testid="manuscript-copy"
-            disabled={busy} onClick={() => void check('copy')}>本文をコピー</button>}
+          {preview.kind !== 'site' && <button type="button" className="button secondary" data-testid={testId + '-copy'}
+            disabled={busy} onClick={() => void check('copy')}>
+            {sales ? '初回連絡文をコピー' : '本文をコピー'}
+          </button>}
         </div>
       </>}
     </div>
@@ -166,12 +198,16 @@ export function ManuscriptPanel({ token, work, saved, frozen, onCheck, onMismatc
       <h3 id={bodyId}>コピーする本文</h3>
       <button type="button" className="button secondary" onClick={() => {
         const body = manual.current;
-        if (!body) return;
+        const text = body?.firstElementChild;
+        if (!body || !text) return;
         body.focus();
-        window.getSelection()?.selectAllChildren(body);
+        window.getSelection()?.selectAllChildren(text);
       }}>本文を全選択</button>
       <pre ref={manual} className="manuscript-text" role="region" aria-labelledby={bodyId}
-        tabIndex={0}>{preview.body}</pre>
+        tabIndex={0}>
+        {/* 本文末の改行も描画させる。補助の改行は選択範囲の外に置く。 */}
+        <span>{preview.body}</span>{preview.body.endsWith('\n') && <br aria-hidden="true" />}
+      </pre>
     </div>}
   </section>;
 }

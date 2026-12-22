@@ -1,4 +1,5 @@
-import type { Evidence, Scope, SourceVersion, Version } from './contract.ts';
+import { section, citation } from './markdown.ts';
+import type { Scope, SourceVersion, Version } from './contract.ts';
 import { sameVersion } from './model.ts';
 import { kinds, sameSources, versionRef, type SheetPurpose, type SheetWork } from './sheet.ts';
 
@@ -10,32 +11,6 @@ export type Manuscript = { revision: number; artifactId: string; body: string } 
 function savedVersion(work: SheetWork, version: Version) {
   const matches = work.drafts.filter(item => sameVersion(item, version));
   return matches.length === 1 ? matches[0] : undefined;
-}
-
-function section(heading: string, content: string) {
-  // 入力に含まれるどのバッククォート列より長くし、本文をそのままコードブロックに収める。
-  let length = 3;
-  for (const [run] of content.matchAll(/`+/g)) {
-    length = Math.max(length, run.length + 1);
-  }
-  const fence = '`'.repeat(length);
-  return ['## ' + heading, '', fence, content, fence].join('\n');
-}
-
-function citation({ source, acquired_at, period }: Evidence) {
-  const lines = [
-    '出典ID: ' + source.source_id,
-    '版: ' + source.revision,
-    '取得日時: ' + acquired_at,
-  ];
-  if (period) {
-    lines.push(
-      '期間開始: ' + period.start_at,
-      '期間終了: ' + period.end_at,
-      'UTCオフセット: ' + period.time_zone,
-    );
-  }
-  return lines.join('\n');
 }
 
 export function selectManuscript(work: SheetWork, scope: Scope<SheetPurpose>, version: Version): Manuscript | undefined {
