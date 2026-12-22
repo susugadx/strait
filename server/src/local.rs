@@ -14,24 +14,38 @@ pub(crate) struct Context {
     pub session: Session,
     pub issuance: Option<Uuid>,
     pub may_save: bool,
+    pub may_record_contact: bool,
+}
+
+struct McpAccess {
+    issuance: Uuid,
+    save: bool,
+    record_contact: bool,
 }
 
 // 資格を指定した起動では、誤設定があっても既定の閲覧経路へ戻さない。
-fn mcp_access() -> Result<Option<(Uuid, bool)>, ErrorCode> {
-    let flag = env::var_os("STRAIT_MCP_SAVE_DRAFT");
-    if flag.is_none() && env::var_os("STRAIT_MCP_ISSUANCE").is_none() {
+fn mcp_access() -> Result<Option<McpAccess>, ErrorCode> {
+    let save = env::var_os("STRAIT_MCP_SAVE_DRAFT");
+    let record = env::var_os("STRAIT_MCP_RECORD_CONTACT");
+    if save.is_none() && record.is_none() && env::var_os("STRAIT_MCP_ISSUANCE").is_none() {
         return Ok(None);
     }
     let key = id("STRAIT_MCP_ISSUANCE").map_err(|_| ErrorCode::Denied)?;
-    Ok(Some((
-        crate::access::uuid(key),
-        flag.as_deref() == Some("1".as_ref()),
-    )))
+    Ok(Some(McpAccess {
+        issuance: crate::access::uuid(key),
+        save: save.as_deref() == Some("1".as_ref()),
+        record_contact: record.as_deref() == Some("1".as_ref()),
+    }))
 }
 
 /// 起動時に保存ツールを表示するかだけを決める。操作の許可は毎回 DB と照合する。
 pub fn mcp_save_enabled() -> bool {
-    matches!(mcp_access(), Ok(Some((_, true))))
+    matches!(mcp_access(), Ok(Some(access)) if access.save)
+}
+
+/// 資格と追記の指定がある営業の試験だけで表示する。許可は接続ごとに DB が照合する。
+pub fn mcp_record_enabled() -> bool {
+    matches!(Context::load(Entry::Mcp), Ok(ctx) if ctx.may_record_contact)
 }
 
 fn id(key: &str) -> Result<Id, ErrorCode> {
@@ -78,8 +92,10 @@ impl Context {
         };
         Ok(Self {
             scope,
-            issuance: issued.map(|(key, _)| key),
-            may_save: entry == Entry::Web || matches!(issued, Some((_, true))),
+            issuance: issued.as_ref().map(|access| access.issuance),
+            may_save: entry == Entry::Web || issued.as_ref().is_some_and(|access| access.save),
+            may_record_contact: scope.purpose == Purpose::Sales
+                && issued.is_some_and(|access| access.record_contact),
             session: Session {
                 actor_id: number(actor),
                 selected_business_id: number(scope.business_id),
@@ -208,8 +224,16 @@ pub async fn web_action(input: &[u8]) -> serde_json::Value {
 }
 
 pub async fn web_contacts(input: &[u8]) -> serde_json::Value {
+    contacts(Entry::Web, input).await
+}
+
+pub async fn mcp_record_contact(input: &[u8]) -> serde_json::Value {
+    contacts(Entry::Mcp, input).await
+}
+
+async fn contacts(entry: Entry, input: &[u8]) -> serde_json::Value {
     let call = async {
-        let ctx = Context::load(Entry::Web)?;
+        let ctx = Context::load(entry)?;
         contact::execute(&ctx, input).await
     };
     tokio::time::timeout(Duration::from_secs(12), call)

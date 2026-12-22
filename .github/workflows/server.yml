@@ -91,6 +91,8 @@ jobs:
           python3 -B tests/local/receipt.py server/target/debug
           python3 -B tests/local/mcp_grants.py server/target/debug
           python3 -B tests/mcp/drafts.py server/target/debug
+          python3 -B tests/local/contact_issuance.py server/target/debug
+          python3 -B tests/mcp/recording.py server/target/debug
           python3 -B tests/mcp/sales.py server/target/debug
           python3 -B tests/mcp/publications.py server/target/debug
           python3 -B tests/local/revisit_test.py server/target/debug

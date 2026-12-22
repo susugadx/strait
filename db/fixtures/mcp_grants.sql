@@ -12,6 +12,7 @@ CREATE TABLE strait_lab.mcp_issuances (
     issuance_no bigint GENERATED ALWAYS AS IDENTITY UNIQUE,
     grant_id bigint REFERENCES strait.work_grants(grant_id) ON DELETE SET NULL,
     can_save boolean NOT NULL DEFAULT false,
+    can_record_contact boolean NOT NULL DEFAULT false,
     actor_id uuid NOT NULL,
     business_id uuid NOT NULL,
     purpose strait.work_purpose NOT NULL,
@@ -28,6 +29,7 @@ BEGIN
         FROM strait.work_grants
         WHERE grant_id = NEW.grant_id AND entry = 'mcp' AND operation = 'read_work'
           AND purpose IN ('sales', 'acquisition', 'client_operations')
+          AND (NOT NEW.can_record_contact OR purpose = 'sales')
         FOR SHARE;
         IF NOT FOUND THEN
             RAISE EXCEPTION 'MCP read grant required' USING ERRCODE = '23514';
@@ -36,10 +38,14 @@ BEGIN
           IS DISTINCT FROM
           (OLD.issuance, OLD.issuance_no, OLD.actor_id, OLD.business_id, OLD.purpose, OLD.work_id)
        OR (NEW.grant_id IS NOT NULL AND NEW.grant_id IS DISTINCT FROM OLD.grant_id)
-       OR (NEW.can_save AND NOT OLD.can_save) THEN
+       OR (NEW.can_save AND NOT OLD.can_save)
+       OR (NEW.can_record_contact AND NOT OLD.can_record_contact) THEN
         RAISE EXCEPTION 'new issuance required' USING ERRCODE = '23514';
     END IF;
-    IF NEW.grant_id IS NULL THEN NEW.can_save := false; END IF;
+    IF NEW.grant_id IS NULL THEN
+        NEW.can_save := false;
+        NEW.can_record_contact := false;
+    END IF;
     RETURN NEW;
 END;
 $$;
@@ -63,6 +69,17 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
     ) a WHERE a.access_id::text = current_setting('strait.access_id', true)
 $$;
 REVOKE ALL ON FUNCTION strait_lab.latest_access() FROM PUBLIC;
+
+-- begin_mcp が共有ロックした閲覧許諾と発行行を使う。同じ親の別接続では代用できない。
+CREATE OR REPLACE FUNCTION strait_lab.mcp_contact_allowed(read_id bigint) RETURNS boolean
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT EXISTS (
+        SELECT FROM strait_lab.latest_access() a
+        JOIN strait_lab.mcp_issuances i ON i.issuance_no = a.mcp_issuance_no AND i.grant_id = a.grant_id
+        WHERE a.grant_id = read_id AND a.entry = 'mcp' AND a.operation = 'read_work'
+          AND i.can_record_contact
+    )
+$$;
 
 CREATE FUNCTION strait_lab.begin_mcp(
     p_issuance uuid, p_actor_id uuid, p_business_id uuid, p_purpose text,

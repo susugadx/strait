@@ -2,7 +2,7 @@
 
 [ローカル専用 MCP](mcp.md) は既定で閲覧のみです。ここでは営業、自社集客、顧客運用の下書き保存を、新規の使い捨て DB と標準入出力で試します。運用者が [接続別の許可](mcp-grants.md) を発行し、信頼する起動側が発行 UUID を子プロセスの `STRAIT_MCP_ISSUANCE` に、保存を試す場合は `STRAIT_MCP_SAVE_DRAFT` に `1` を設定します。Web 用の一時キーはこのプロセスに渡しません。発行 UUID はファイルの実行例、ツール引数、ログ、応答に含めないでください。
 
-発行 UUID は非ゼロの小文字ハイフン付き表記を使います。両方の環境変数が未設定のときは既定の閲覧経路を使います。どちらかを設定した起動では、閲覧にも有効な発行 UUID が必要です。`tools/list` に `save_draft` が加わるのは、発行 UUID が所定の形式で、保存フラグが `1` の場合です。一覧は子プロセスの起動時に決まります。読取のたびに閲覧許可を照合し、保存のたびに閲覧と保存の両方の許可を照合します。撤回や失効は次の要求で反映され、再発行後は新しい資格で接続します。
+発行 UUID は非ゼロの小文字ハイフン付き表記を使います。発行 UUID、保存フラグ、[営業の追記フラグ](mcp-recording.md)がすべて未設定のときは既定の閲覧経路を使います。いずれかを設定した起動では、閲覧にも有効な発行 UUID が必要です。`tools/list` に `save_draft` が加わるのは、発行 UUID が所定の形式で、保存フラグが `1` の場合です。一覧は子プロセスの起動時に決まります。読取のたびに閲覧許可を照合し、保存のたびに閲覧と保存の両方の許可を照合します。撤回や失効は次の要求で反映され、再発行後は新しい資格で接続します。
 
 ツールの引数は [共通 API](api.md) の `scope`、`request_id`、`target`、`draft` です。`target.mode` は新規作成なら `create`、改訂なら `revise` を指定します。改訂時は既存の `artifact_id` と基点の `revision` を含め、成功すると同じ成果物の次の版が返ります。`tools/list` の入力スキーマは、目的ごとに `draft` の必須項目と引用の形を示します。集客では記事と、記事の版を指定する投稿・サイト修正案を区別します。営業の `outcome_versions` は、この試験では空配列を指定してください。仕事への許可や参照先の実在、比較する2版の相違は保存時にも確認します。下書きの入力例は [営業](../crates/strait-contract/tests/fixtures/save_draft.request.json)、[自社集客の記事](../crates/strait-contract/tests/fixtures/acquisition/article.json)、[顧客報告](../crates/strait-contract/tests/fixtures/report/draft.json) を参照してください。共通 API の結果は `result.content[0].text` で返ります。受信するフレームは終端の改行を含めて1行 16 KiB までです。
 

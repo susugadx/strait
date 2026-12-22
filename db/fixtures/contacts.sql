@@ -41,6 +41,13 @@ CREATE POLICY read_sales ON strait_lab.contact_events FOR SELECT TO strait_app
     USING (strait.has_access(business_id,purpose,work_id,'read_work'));
 GRANT SELECT ON strait_lab.contact_events TO strait_app;
 
+-- 接続別の許可を導入した試験だけがこの判定を置き換える。
+CREATE FUNCTION strait_lab.mcp_contact_allowed(read_id bigint) RETURNS boolean
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT false
+$$;
+REVOKE ALL ON FUNCTION strait_lab.mcp_contact_allowed(bigint) FROM PUBLIC;
+
 -- 呼出元から主体や事業を受け取らない。閲覧の許諾と専用の追記許諾をともに保持する。
 CREATE FUNCTION strait_lab.record_contact(req uuid, recipient uuid, ver integer, action text, memo text)
 RETURNS bigint LANGUAGE plpgsql SECURITY DEFINER
@@ -52,10 +59,14 @@ DECLARE
     inserted bigint;
 BEGIN
     SELECT * INTO g FROM strait.current_grant()
-        WHERE entry='web' AND operation='read_work' AND purpose='sales';
+        WHERE entry IN ('web','mcp') AND operation='read_work' AND purpose='sales';
     IF NOT FOUND THEN RETURN NULL; END IF;
-    PERFORM 1 FROM record_grants WHERE grant_id=g.grant_id FOR SHARE;
-    IF NOT FOUND THEN RETURN NULL; END IF;
+    IF g.entry='web' THEN
+        PERFORM 1 FROM record_grants WHERE grant_id=g.grant_id FOR SHARE;
+        IF NOT FOUND THEN RETURN NULL; END IF;
+    ELSIF NOT mcp_contact_allowed(g.grant_id) THEN
+        RETURN NULL;
+    END IF;
     IF EXISTS (SELECT FROM strait_jobs.request_keys k
         WHERE (k.business_id,k.actor_id,k.request_id)=(g.business_id,g.actor_id,req))
         AND NOT EXISTS (SELECT FROM contact_events c
