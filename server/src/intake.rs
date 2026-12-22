@@ -1,0 +1,252 @@
+//! 手元の顧客報告用の明細を受領する。集計・報告への反映は行わない。
+use crate::{
+    access::{authorized, uuid},
+    local::{Context, connect},
+};
+use serde::Deserialize;
+use serde_json::{Value, json, value::RawValue};
+use strait_contract::{
+    ErrorCode::{self, Conflict, Denied, InvalidInput, Unavailable},
+    Id, Period, Purpose, WorkScope,
+};
+use strait_intake::{Current, Decision, Definition, Error, Intake, Metric, checkpoint};
+use strait_policy::{Entry, Operation};
+use tokio_postgres::error::SqlState;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Import<'a> {
+    operation: String,
+    #[serde(borrow)]
+    scope: &'a RawValue,
+    request_id: Id,
+    expected: String,
+    // 行の重複キーや不正な値を捨てず、正常な行と一緒に判定する。
+    #[serde(borrow)]
+    file: &'a RawValue,
+}
+
+#[derive(Deserialize)]
+struct FileTarget<'a> {
+    #[serde(borrow)]
+    scope: &'a RawValue,
+}
+
+fn object<'a, T: Deserialize<'a>>(text: &'a str) -> Result<T, ErrorCode> {
+    if !text.trim_start().starts_with('{') {
+        return Err(InvalidInput);
+    }
+    serde_json::from_str(text).map_err(|_| InvalidInput)
+}
+
+// 専用の取込許可は、架空の後期報告に使うこの二つの出典だけを対象とする。
+fn plan() -> Result<[Definition; 2], ErrorCode> {
+    let id =
+        |n: u16| Id::try_from(format!("00000000-0000-4000-8000-{n:012x}")).map_err(|_| Unavailable);
+    let period: Period = serde_json::from_value(json!({
+        "start_at": "2026-12-08T00:00:00+09:00",
+        "end_at": "2026-12-15T00:00:00+09:00",
+        "time_zone": "+09:00"
+    }))
+    .map_err(|_| Unavailable)?;
+    let cost = Definition {
+        source_id: id(0x304)?,
+        subject_id: id(0x301)?,
+        period,
+        usage_terms_id: id(0x306)?,
+        metric: Metric::Cost,
+    };
+    Ok([
+        cost,
+        Definition {
+            source_id: id(0x305)?,
+            metric: Metric::Receptions,
+            ..cost
+        },
+    ])
+}
+
+fn expected_sources<'a>(sources: &'a [Id; 2], kind: &str) -> Result<&'a [Id], ErrorCode> {
+    match kind {
+        "both" => Ok(sources),
+        "cost" => Ok(&sources[..1]),
+        "receptions" => Ok(&sources[1..]),
+        _ => Err(InvalidInput),
+    }
+}
+
+#[derive(Deserialize)]
+struct Decisions {
+    rows: Vec<Decision>,
+    absent: Vec<Id>,
+    held: Vec<Id>,
+}
+
+fn response(scope: WorkScope, request_id: Id, generation: i64, decisions: Decisions) -> Value {
+    json!({"status":"ok","result":{
+        "operation":"import_details","scope":scope,"request_id":request_id,
+        "generation":generation.to_string(),"rows":decisions.rows,
+        "absent":decisions.absent,"held":decisions.held
+    }})
+}
+
+fn in_order(ids: &[Id], allowed: &[Id]) -> bool {
+    let mut remaining = allowed.iter();
+    ids.iter().all(|id| remaining.any(|source| source == id))
+}
+
+fn checked_replay(
+    scope: WorkScope,
+    data: &Import<'_>,
+    generation: i64,
+    stored: Value,
+) -> Result<Value, ErrorCode> {
+    // 新たに取込を実行せず、要求から分かる範囲と保存時の出力形式を照合する。
+    let sources = plan()?.map(|d| d.source_id);
+    let expected = expected_sources(&sources, &data.expected).map_err(|_| Unavailable)?;
+    let decisions = Decisions::deserialize(&stored["result"]).map_err(|_| Unavailable)?;
+    if !strait_intake::matches_file(
+        scope,
+        data.file.get().as_bytes(),
+        expected,
+        decisions.rows.len(),
+        &decisions.absent,
+    ) || !in_order(&decisions.absent, &decisions.held)
+        || !in_order(&decisions.held, &sources)
+    {
+        return Err(Unavailable);
+    }
+    // 世代だけでなく、仕事、要求 ID、操作、余分な値の混入まで検査する。
+    let verified = response(scope, data.request_id, generation, decisions);
+    if stored != verified {
+        return Err(Unavailable);
+    }
+    Ok(verified)
+}
+
+fn receive(
+    scope: WorkScope,
+    data: &Import<'_>,
+    generation: i64,
+    saved: Option<&[u8]>,
+) -> Result<(Vec<u8>, Value), ErrorCode> {
+    let definitions = plan()?;
+    let sources = definitions.map(|d| d.source_id);
+    let expected = expected_sources(&sources, &data.expected)?;
+    let mut intake = match (generation, saved) {
+        (0, None) => Intake::new(scope, &definitions),
+        (1.., Some(bytes)) => checkpoint::restore(scope, &definitions, bytes),
+        _ => return Err(Unavailable),
+    }
+    .map_err(|_| Unavailable)?;
+    let receipt = intake
+        .import(scope, expected, data.file.get().as_bytes())
+        .map_err(|e| match e {
+            Error::Scope => Denied,
+            Error::Format | Error::Limit => InvalidInput,
+            Error::Plan | Error::Citation => Unavailable,
+        })?;
+    let mut held = Vec::new();
+    for id in sources {
+        if let Current::Held { .. } = intake.current(scope, id).map_err(|_| Unavailable)? {
+            held.push(id);
+        }
+    }
+    let next = generation.checked_add(1).ok_or(Unavailable)?;
+    let response = response(
+        scope,
+        data.request_id,
+        next,
+        Decisions {
+            rows: receipt.rows,
+            absent: receipt.absent,
+            held,
+        },
+    );
+    let bytes = checkpoint::save(&intake, scope, &definitions).map_err(|_| Unavailable)?;
+    Ok((bytes, response))
+}
+
+fn db_error(error: tokio_postgres::Error) -> ErrorCode {
+    match error.code() {
+        Some(&SqlState::RAISE_EXCEPTION) => Conflict,
+        _ => Unavailable,
+    }
+}
+
+pub(super) async fn execute(ctx: &Context, input: &[u8]) -> Result<Value, ErrorCode> {
+    let data: Import<'_> = object(std::str::from_utf8(input).map_err(|_| InvalidInput)?)?;
+    if data.operation != "import_details" {
+        return Err(InvalidInput);
+    }
+    let scope: WorkScope = object(data.scope.get())?;
+    if ctx.session.entry != Entry::Web
+        || ctx.scope.purpose != Purpose::ClientOperations
+        || scope != ctx.scope
+    {
+        return Err(Denied);
+    }
+    // 受付履歴や復元状態を読む前に、要求と明細それぞれの仕事を照合する。
+    let file: FileTarget<'_> = object(data.file.get())?;
+    if object::<WorkScope>(file.scope.get())? != scope {
+        return Err(Denied);
+    }
+    let mut client = connect().await?;
+    let tx = client.transaction().await.map_err(|_| Unavailable)?;
+    if !authorized(&tx, ctx, ctx.scope, Operation::ReadWork).await? {
+        tx.commit().await.map_err(|_| Unavailable)?;
+        return Err(Denied);
+    }
+    let request = uuid(data.request_id);
+    let fingerprint = crate::intake_fingerprint(input);
+    let Some(row) = tx
+        .query_opt(
+            "SELECT generation, checkpoint, replay FROM strait_lab.intake_begin($1,$2)",
+            &[&request, &fingerprint.as_slice()],
+        )
+        .await
+        .map_err(|error| match error.code() {
+            // 閲覧だけを許した既存の例では、取込用の関数自体を導入しない。
+            Some(&SqlState::UNDEFINED_FUNCTION)
+            | Some(&SqlState::INVALID_SCHEMA_NAME)
+            | Some(&SqlState::INSUFFICIENT_PRIVILEGE) => Denied,
+            _ => db_error(error),
+        })?
+    else {
+        tx.commit().await.map_err(|_| Unavailable)?;
+        return Err(Denied);
+    };
+    let generation: i64 = row.try_get(0).map_err(db_error)?;
+    let saved: Option<&[u8]> = row.try_get(1).map_err(db_error)?;
+    let replay: Option<Value> = row.try_get(2).map_err(db_error)?;
+    // 同じ要求には、このサーバーが初回に確定した応答だけを返す。
+    // 再取込すると、後の要求で生じた保留を誤って解除し得る。
+    if let Some(response) = replay {
+        if saved.is_some() || generation <= 0 {
+            return Err(Unavailable);
+        }
+        let response = checked_replay(scope, &data, generation, response)?;
+        tx.commit().await.map_err(|_| Unavailable)?;
+        return Ok(response);
+    }
+    let (bytes, response) = receive(ctx.scope, &data, generation, saved)?;
+    let committed: Option<i64> = tx
+        .query_one(
+            "SELECT strait_lab.intake_commit($1,$2,$3,$4,$5)",
+            &[
+                &request,
+                &fingerprint.as_slice(),
+                &generation,
+                &bytes,
+                &response,
+            ],
+        )
+        .await
+        .and_then(|row| row.try_get(0))
+        .map_err(db_error)?;
+    if committed.ok_or(Denied)? != generation + 1 {
+        return Err(Unavailable);
+    }
+    tx.commit().await.map_err(|_| Unavailable)?;
+    Ok(response)
+}

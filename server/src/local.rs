@@ -129,8 +129,15 @@ pub(crate) async fn connect() -> Result<Client, ErrorCode> {
     tokio::spawn(async move {
         let _ = connection.await;
     });
-    client.batch_execute("SET ROLE strait_app; SET statement_timeout='8s'; SET lock_timeout='5s'; SET timezone='UTC'; SET search_path=pg_catalog, strait, pg_temp")
-        .await.map_err(|_| ErrorCode::Unavailable)?;
+    // すべての入口で begin_access が要求する分離レベルを使う。
+    client
+        .batch_execute(
+            "SET ROLE strait_app; SET default_transaction_isolation='read committed';
+             SET statement_timeout='8s'; SET lock_timeout='5s'; SET timezone='UTC';
+             SET search_path=pg_catalog, strait, pg_temp",
+        )
+        .await
+        .map_err(|_| ErrorCode::Unavailable)?;
     Ok(client)
 }
 
@@ -171,6 +178,17 @@ pub async fn web_outcome(input: &[u8]) -> serde_json::Value {
     let call = async {
         let ctx = Context::load(Entry::Web)?;
         crate::outcome::execute(&ctx, input).await
+    };
+    tokio::time::timeout(Duration::from_secs(12), call)
+        .await
+        .unwrap_or(Err(ErrorCode::Unavailable))
+        .unwrap_or_else(|code| serde_json::json!(Response::Error { code }))
+}
+
+pub async fn web_intake(input: &[u8]) -> serde_json::Value {
+    let call = async {
+        let ctx = Context::load(Entry::Web)?;
+        crate::intake::execute(&ctx, input).await
     };
     tokio::time::timeout(Duration::from_secs(12), call)
         .await

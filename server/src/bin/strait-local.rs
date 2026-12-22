@@ -20,7 +20,7 @@ use std::{
 };
 use strait_policy::Entry;
 use strait_server::{
-    execute_work, web_action, web_contacts, web_context, web_outcome, web_receipt,
+    execute_work, web_action, web_contacts, web_context, web_intake, web_outcome, web_receipt,
 };
 use tokio::net::TcpListener;
 
@@ -173,6 +173,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 });
                 route.post("/outcome", async |body: Bytes| {
                     Json(web_outcome(&body).await)
+                });
+                route.post("/intake", async |body: Bytes| {
+                    Json(web_intake(&body).await)
                 });
                 route.post("/action", async |body: Bytes| {
                     Json(web_action(&body).await)

@@ -2,6 +2,8 @@
 
 [明細取込ライブラリ](../crates/strait-intake/src/lib.rs)は、許可済みの一つの仕事について、UTF-8 JSON のバイト列を受け取る。受領した出典版をメモリ内に保持し、入力ごとに明細の判定と見直すべき集計・報告の版を返す。
 
+顧客運用の架空例では、[ローカルの HTTP 入口](intake-local.md)から取込結果を保存して再開できる。後期集計と報告への反映は別の操作になる。
+
 ## 架空の明細を取り込む
 
 リポジトリのルートから実行する。[初回ファイル](../crates/strait-intake/tests/initial.json)と[公開 API の試験](../crates/strait-intake/tests/intake.rs)だけで試せる。依存の準備は[共通手順](setup.md)を参照する。

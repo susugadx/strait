@@ -2878,6 +2878,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "strait-intake"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "strait-contract",
+]
+
+[[package]]
 name = "strait-policy"
 version = "0.1.0"
 
@@ -2888,7 +2897,9 @@ dependencies = [
  "laravel-rust",
  "serde",
  "serde_json",
+ "sha2",
  "strait-contract",
+ "strait-intake",
  "strait-policy",
  "time",
  "tokio",
