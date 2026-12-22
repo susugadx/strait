@@ -75,7 +75,8 @@ def exercise(binaries):
             assert draft["comparison"] == published["comparison"]
         assert counts(source) == "2|2|2"
         backed_up = permissions(source)
-        assert len(backed_up["publication"]) == 1 and backed_up["publication"] == backed_up["intake"]
+        publication, = backed_up["publication"]
+        assert backed_up["intake"] == [{**publication, "history_only": False}]
         dump = ["pg_dump", *connection(source), "--format=custom"]
         archive = run(dump, env=source.pg, check=True, stdout=PIPE, stderr=PIPE).stdout
         source.sql("DELETE FROM strait_lab.publication_grants")

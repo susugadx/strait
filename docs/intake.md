@@ -4,6 +4,8 @@
 
 顧客運用の架空例では、[ローカルの HTTP 入口](intake-local.md)から取込結果を保存して再開できる。[発行を別途許可した仕事](publication-store.md)では同じ受領処理で後期の比較を更新する。保存済みの報告と引用は変えない。
 
+過去の複数期間は[日別の受付履歴](history.md)として取り込める。[隔離 DB と HTTP の試験](intake-local.md)で、複数回に分けた取込や訂正後の再開も確かめる。
+
 ## 架空の明細を取り込む
 
 リポジトリのルートから実行する。[初回ファイル](../crates/strait-intake/tests/initial.json)と[公開 API の試験](../crates/strait-intake/tests/intake.rs)だけで試せる。依存の準備は[共通手順](setup.md)を参照する。
