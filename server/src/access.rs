@@ -48,9 +48,20 @@ pub(super) async fn authorized(
     scope: WorkScope,
     operation: Operation,
 ) -> Result<bool, ErrorCode> {
+    Ok(current_permission(tx, ctx, scope, operation)
+        .await?
+        .is_some())
+}
+
+pub(super) async fn current_permission(
+    tx: &Transaction<'_>,
+    ctx: &Context,
+    scope: WorkScope,
+    operation: Operation,
+) -> Result<Option<Grant>, ErrorCode> {
     let session = ctx.session;
     if scope != ctx.scope || (operation == Operation::SaveDraft && !ctx.may_save) {
-        return Ok(false);
+        return Ok(None);
     }
     let entry = match session.entry {
         Entry::Web => "web",
@@ -61,7 +72,7 @@ pub(super) async fn authorized(
         Operation::ReadWork => "read_work",
         Operation::SaveDraft => "save_draft",
         Operation::RequestResearch => "request_research",
-        _ => return Ok(false),
+        _ => return Ok(None),
     };
     let (name, requested_purpose) = purpose(scope.purpose)?;
     let work = uuid(scope.work_id);
@@ -102,7 +113,7 @@ pub(super) async fn authorized(
     } else {
         policy::authorize
     };
-    Ok(check(session, requested, operation, grant).is_ok())
+    Ok(grant.filter(|g| check(session, requested, operation, Some(*g)).is_ok()))
 }
 
 pub(super) async fn key_used(tx: &Transaction<'_>, id: Id) -> Result<bool, ErrorCode> {

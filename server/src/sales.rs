@@ -12,6 +12,7 @@ use strait_policy::{Entry, Operation};
 use tokio_postgres::{Client, IsolationLevel};
 
 use snapshot::Snapshot;
+pub(crate) use snapshot::permitted;
 
 pub async fn execute(
     client: &mut Client,

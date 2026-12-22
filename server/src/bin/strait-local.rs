@@ -117,11 +117,15 @@ fn checked_fixture() -> Option<String> {
     else {
         return None;
     };
-    if candidates
-        .iter()
-        .any(|c| !c.in_comparison || c.evidence.len() != 1)
-    {
-        return None;
+    for candidate in &candidates {
+        let [source] = candidate.evidence.as_slice() else {
+            return None;
+        };
+        if !candidate.in_comparison {
+            return None;
+        }
+        candidate.checked_at.checked_utc()?;
+        source.acquired_at.checked_utc()?;
     }
     Some(
         serde_json::json!({"run_id":packet.run_id,"recorded_at":packet.recorded_at,
@@ -134,6 +138,19 @@ fn checked_fixture() -> Option<String> {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if env::args().nth(1).as_deref() == Some("--check-fixture") {
         println!("{}", checked_fixture().ok_or("invalid fixture")?);
+        return Ok(());
+    }
+    if env::args().nth(1).as_deref() == Some("--find-sales") {
+        use std::io::Read;
+        let mut input = String::new();
+        io::stdin().take(65_537).read_to_string(&mut input)?;
+        if input.len() > 65_536 {
+            return Err("input too large".into());
+        }
+        let candidates = strait_server::find_sales(&input)
+            .await
+            .map_err(|_| "discovery unavailable")?;
+        println!("{}", serde_json::to_string(&candidates)?);
         return Ok(());
     }
     let token = env::var("STRAIT_WEB_TOKEN")?;
