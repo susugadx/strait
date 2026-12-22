@@ -1,0 +1,12 @@
+[package]
+name = "strait-research"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Strait の調査の進行、根拠の確認と再開"
+
+[dependencies]
+strait-contract = { path = "../strait-contract" }
+strait-policy = { path = "../strait-policy" }
+uuid = "1.23.3"
+strait-ranking = { path = "../strait-ranking" }
