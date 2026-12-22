@@ -140,17 +140,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("{}", checked_fixture().ok_or("invalid fixture")?);
         return Ok(());
     }
-    if env::args().nth(1).as_deref() == Some("--find-sales") {
+    if let Some(mode @ ("--find-sales" | "--inspect-sales")) = env::args().nth(1).as_deref() {
         use std::io::Read;
         let mut input = String::new();
         io::stdin().take(65_537).read_to_string(&mut input)?;
         if input.len() > 65_536 {
             return Err("input too large".into());
         }
-        let candidates = strait_server::find_sales(&input)
-            .await
-            .map_err(|_| "discovery unavailable")?;
-        println!("{}", serde_json::to_string(&candidates)?);
+        let output = if mode == "--inspect-sales" {
+            strait_server::inspect_sales(&input)
+                .await
+                .map(|rows| serde_json::to_string(&rows))
+        } else {
+            strait_server::find_sales(&input)
+                .await
+                .map(|rows| serde_json::to_string(&rows))
+        };
+        println!("{}", output.map_err(|_| "discovery unavailable")??);
         return Ok(());
     }
     let token = env::var("STRAIT_WEB_TOKEN")?;

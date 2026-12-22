@@ -41,6 +41,8 @@ git check-ignore -v -- .env.local data/sample.csv secrets/example.key backups/te
 
 ## サーバーの検査
 
+[名簿の関係](docs/directory.md)の変更では、同名・本支店・共有ホストとサイトの変更、取得失敗を照合する。[探索の試験](docs/discovery.md)では、名簿から得た候補と提案に記録した出典、撤回後の拒否を確かめる。
+
 [採算と工数](docs/profit.md)の変更では、売上と入金、訂正と遅着、未入力と実測ゼロを区別する。同じ金額を経路に配分する前後の合計と、時間当たり粗利の分子と分母に含めた案件を照合する。
 
 [仕事内の検索](docs/ranking.md)を変更したら、[必要な原文を拾う試験](docs/search-quality.md)も実行する。撤回済みの資料と旧版を順位計算前に除き、埋め込みの停止・版違い、同点の候補、原文の引用位置を照合する。SQL は専用の空の試験 DB でだけ確認する。

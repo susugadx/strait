@@ -1,4 +1,6 @@
 //! 本人が用意した架空名簿を、隔離した営業の仕事で最初に照合する。
+mod directory;
+
 use std::collections::HashMap;
 
 use crate::{
@@ -13,7 +15,10 @@ use strait_contract::{
     ErrorCode::{self, Denied, InvalidInput, Unavailable},
     Evidence, Id, Purpose, ResearchTarget, Text,
 };
-use strait_discovery::{DiscoveryError, Establishment, Registration, sales::compare};
+use strait_discovery::{
+    DiscoveryError,
+    directory::{DirectoryCandidate, compare},
+};
 use strait_policy::{Entry, Operation};
 
 #[derive(Deserialize)]
@@ -27,6 +32,12 @@ struct Search {
 #[serde(deny_unknown_fields)]
 struct Row {
     registration_id: Id,
+    company_id: Option<Id>,
+    company_name: Option<Text>,
+    establishment: Option<String>,
+    head_office_id: Option<Id>,
+    #[serde(default)]
+    sites: Vec<Box<RawValue>>,
     candidate_id: Id,
     name: Text,
     industry: Text,
@@ -44,8 +55,25 @@ fn object<T: DeserializeOwned>(raw: &str) -> Result<T, ErrorCode> {
     serde_json::from_str(raw).map_err(|_| InvalidInput)
 }
 
-/// 入力は所有者の架空名簿と地域・業種のみ。接続先と許可は起動側で決まる。
+/// 入力は所有者の架空名簿・観測記録と地域・業種のみ。接続先と許可は起動側で決まる。
 pub async fn find_sales(input: &str) -> Result<Vec<Candidate>, ErrorCode> {
+    Ok(checked(input)
+        .await?
+        .into_iter()
+        .map(|row| row.comparison)
+        .collect())
+}
+
+/// 同じ候補を登録資料の関係と一緒に表示する。保存する出典は比較用の登録資料。
+pub async fn inspect_sales(input: &str) -> Result<Vec<serde_json::Value>, ErrorCode> {
+    Ok(checked(input)
+        .await?
+        .into_iter()
+        .map(directory::preview)
+        .collect())
+}
+
+async fn checked(input: &str) -> Result<Vec<DirectoryCandidate>, ErrorCode> {
     let ctx = Context::load(Entry::Web)?;
     if ctx.scope.purpose != Purpose::Sales {
         return Err(Denied);
@@ -61,6 +89,7 @@ pub async fn find_sales(input: &str) -> Result<Vec<Candidate>, ErrorCode> {
     };
 
     let mut registrations = Vec::with_capacity(search.registrations.len());
+    let mut observations = Vec::new();
     let mut candidate_ids = HashMap::with_capacity(search.registrations.len());
     for item in search.registrations {
         let row: Row = object(item.get())?;
@@ -78,25 +107,21 @@ pub async fn find_sales(input: &str) -> Result<Vec<Candidate>, ErrorCode> {
         {
             return Err(InvalidInput);
         }
-        registrations.push(Registration {
-            scope: grant.scope,
-            candidate_id: row.registration_id,
-            name: row.name,
-            industry: row.industry,
-            establishment: Establishment::Independent,
-            location: row.location,
-            service_regions: row.service_regions,
-            excerpt: row.excerpt,
+        registrations.push(directory::registration(
+            row,
+            grant.scope,
             evidence,
-        });
+            &mut observations,
+        )?);
     }
 
-    let candidates = compare(
+    let directory = compare(
         ctx.session,
         grant.scope,
         Some(grant),
         &target,
         &registrations,
+        &observations,
         &candidate_ids,
     )
     .map_err(|error| match error {
@@ -105,6 +130,7 @@ pub async fn find_sales(input: &str) -> Result<Vec<Candidate>, ErrorCode> {
     })?;
     // 架空取込では店舗ごとの抜粋を資料本文として保存する。絞り込みで
     // 比較から外れた店舗は、同じ資料版を引用していてもここでは扱わない。
+    let candidates: Vec<_> = directory.iter().map(|row| &row.comparison).collect();
     let mut contents = HashMap::new();
     for candidate in &candidates {
         let [evidence] = candidate.evidence.as_slice() else {
@@ -133,5 +159,5 @@ pub async fn find_sales(input: &str) -> Result<Vec<Candidate>, ErrorCode> {
     if !compatible {
         return Err(InvalidInput);
     }
-    Ok(candidates)
+    Ok(directory)
 }

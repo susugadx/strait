@@ -196,24 +196,45 @@ pub fn recheck<'a>(
     request: RecheckRequest<'a>,
     permission: Option<SitePermission>,
 ) -> Result<RecheckResult<'a>, RecheckBlocked> {
-    check_monitoring_permission(
+    recheck_bound(
         session,
         current_read,
         current_research,
         discovery,
         request.monitor,
         permission,
+        || Ok([request.previous, request.current]),
+    )
+}
+
+// 許可を先に確認し、名簿の場合は登録版との照合後にだけ本文や根拠を扱う。
+pub(super) fn recheck_bound<'a>(
+    session: Session,
+    current_read: Option<Grant>,
+    current_research: Option<Grant>,
+    discovery: &Discovery,
+    monitor: MonitorRequest,
+    permission: Option<SitePermission>,
+    bind: impl FnOnce() -> Result<[Option<RecheckObservation<'a>>; 2], RecheckBlocked>,
+) -> Result<RecheckResult<'a>, RecheckBlocked> {
+    check_monitoring_permission(
+        session,
+        current_read,
+        current_research,
+        discovery,
+        monitor,
+        permission,
     )
     .map_err(RecheckBlocked::Monitoring)?;
 
-    let target = request.monitor.target;
-    let observations = [request.previous, request.current];
+    let target = monitor.target;
+    let observations = bind()?;
     for observation in observations.into_iter().flatten() {
         let link = observation.link;
         if link.scope != discovery.scope
             || link.candidate_id != target.candidate_id
             || link.site_id != target.site_id
-            || link.method != request.monitor.method
+            || link.method != monitor.method
         {
             return Err(RecheckBlocked::ObservationOutsideTarget);
         }
@@ -230,12 +251,8 @@ pub fn recheck<'a>(
 
     Ok(RecheckResult {
         target,
-        previous_evidence: request
-            .previous
-            .map(|observation| &observation.link.evidence),
-        current_evidence: request
-            .current
-            .map(|observation| &observation.link.evidence),
+        previous_evidence: observations[0].map(|observation| &observation.link.evidence),
+        current_evidence: observations[1].map(|observation| &observation.link.evidence),
         change,
     })
 }
