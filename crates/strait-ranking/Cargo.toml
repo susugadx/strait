@@ -1,0 +1,9 @@
+[package]
+name = "strait-ranking"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Strait の仕事内の資料検索と原文参照"
+
+[dependencies]
+strait-contract = { path = "../strait-contract" }
