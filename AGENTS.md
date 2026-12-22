@@ -53,6 +53,8 @@ git check-ignore -v -- .env.local data/sample.csv secrets/example.key backups/te
 
 [検索実績](docs/search-performance.md)は分析の試験で、検索語とページの違い、未取得と実測ゼロ、同じ日の訂正と取得範囲を確認する。
 
+[日ごとの施策評価](docs/effects.md)では、発行時点と実施の結果、日次記録の欠測と訂正を分析の試験で確認する。期間合計を日ごとに分割しない。
+
 [日次分析](docs/analysis.md)を変更したら、Python 3.12 で `analysis` に移動し `python3.12 -B -m unittest discover -s tests -v` を実行する。発行後の訂正を訓練入力に混ぜず、基準と候補を同じ実測日で評価する。
 
 [単価 CSV](docs/unit-export.md)では、最新の資料と保存時の資料を区別し、出力した各列と同じ仕事の専用 MCP 応答を照合する。表示後の訂正、資料切替と撤回による中止も検査する。
