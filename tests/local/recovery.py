@@ -11,6 +11,7 @@ from folio import configure, correct, save
 from lab import OTHER, SCOPE, empty_cluster, fixture, laboratory, packet, uid
 from outcome_store import allow as allow_outcome
 from outcomes import check_event_fields, correction, observation, receipt as outcome_receipt
+import intake_recovery
 from sales import CONFLICT, DENIED, LIST, SAVE, result
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mcp"))
@@ -322,27 +323,34 @@ def after_dump(lab, sales, previous_grant):
         DELETE FROM strait.work_grants WHERE actor_id=:'actor';
     """, "-v", "actor=" + uid(702), "-v", "grant=" + str(grant))
     # 演習中はここで更新を止め、現行の発行番号と許可範囲をダンプの外で保持する。
-    current = json.loads(lab.sql("""
+    current = permissions(lab)
+    assert all(row["grant_id"] < current["last_work"] for row in current["work"])
+    for kind in ("action", "outcome", "intake"):
+        assert all(row["permission_id"] < current["last_" + kind] for row in current[kind])
+    return contact, current
+
+
+def permissions(lab):
+    # 取得済みで許可がない一覧は空。未取得や欠落は照合時に拒否する。
+    return json.loads(lab.sql("""
         SELECT jsonb_build_object(
-            'work', (SELECT jsonb_agg(g) FROM strait.work_grants g),
-            'record', (SELECT coalesce(jsonb_agg(grant_id),'[]') FROM strait_lab.record_grants),
-            'action', (SELECT jsonb_agg(a) FROM strait_lab.action_grants a),
-            'outcome', (SELECT jsonb_agg(o) FROM strait_lab.outcome_grants o),
+            'work', (SELECT coalesce(jsonb_agg(g ORDER BY grant_id), '[]') FROM strait.work_grants g),
+            'record', (SELECT coalesce(jsonb_agg(grant_id ORDER BY grant_id), '[]') FROM strait_lab.record_grants),
+            'action', (SELECT coalesce(jsonb_agg(g ORDER BY grant_id), '[]') FROM strait_lab.action_grants g),
+            'outcome', (SELECT coalesce(jsonb_agg(g ORDER BY grant_id), '[]') FROM strait_lab.outcome_grants g),
+            'intake', (SELECT coalesce(jsonb_agg(g ORDER BY grant_id), '[]') FROM strait_lab.intake_grants g),
+            'last_intake', (SELECT last_value FROM strait_lab.intake_grants_permission_id_seq),
             'last_work', (SELECT last_value FROM strait.work_grants_grant_id_seq),
             'last_action', (SELECT last_value FROM strait_lab.action_grants_permission_id_seq),
             'last_outcome', (SELECT last_value FROM strait_lab.outcome_grants_permission_id_seq));
     """))
-    assert max(row["grant_id"] for row in current["work"]) < current["last_work"]
-    assert max(row["permission_id"] for row in current["action"]) < current["last_action"]
-    assert max(row["permission_id"] for row in current["outcome"]) < current["last_outcome"]
-    return contact, current
 
 
 def reconcile(lab, current):
-    if not current or not all(isinstance(current.get(key), list) for key in ("work", "record", "action", "outcome")):
+    if not current or not all(isinstance(current.get(key), list) for key in ("work", "record", "action", "outcome", "intake")):
         return False
     if not all(type(current.get(key)) is int and current[key] > 0
-               for key in ("last_work", "last_action", "last_outcome")):
+               for key in ("last_work", "last_action", "last_outcome", "last_intake")):
         return False
     # 完全一致する行だけ残す。ダンプ後の新しい許可をここから発行しない。
     lab.sql("""
@@ -359,6 +367,9 @@ def reconcile(lab, current):
         DELETE FROM strait_lab.outcome_grants g
           WHERE NOT EXISTS (SELECT FROM jsonb_array_elements(:'current'::jsonb->'outcome') a
                             WHERE a.value = to_jsonb(g));
+        DELETE FROM strait_lab.intake_grants g
+          WHERE NOT EXISTS (SELECT FROM jsonb_array_elements(:'current'::jsonb->'intake') a
+                            WHERE a.value = to_jsonb(g));
         -- 撤回済みの発行番号も含めて、採番を進めてから利用を再開する。
         SELECT setval('strait.work_grants_grant_id_seq',
                       greatest(last_value, :'last_work'::bigint)) FROM strait.work_grants_grant_id_seq;
@@ -366,11 +377,14 @@ def reconcile(lab, current):
                       greatest(last_value, :'last_action'::bigint)) FROM strait_lab.action_grants_permission_id_seq;
         SELECT setval('strait_lab.outcome_grants_permission_id_seq',
                       greatest(last_value, :'last_outcome'::bigint)) FROM strait_lab.outcome_grants_permission_id_seq;
+        SELECT setval('strait_lab.intake_grants_permission_id_seq',
+                      greatest(last_value, :'last_intake'::bigint)) FROM strait_lab.intake_grants_permission_id_seq;
         GRANT strait_app TO strait_local;
         ALTER ROLE strait_local LOGIN;
         COMMIT;
     """, "-v", "current=" + json.dumps(current), "-v", "last_work=" + str(current["last_work"]),
-            "-v", "last_action=" + str(current["last_action"]), "-v", "last_outcome=" + str(current["last_outcome"]))
+            "-v", "last_action=" + str(current["last_action"]), "-v", "last_outcome=" + str(current["last_outcome"]),
+            "-v", "last_intake=" + str(current["last_intake"]))
     return True
 
 
@@ -392,8 +406,9 @@ def restore(lab, archive, current):
     assert lab.sql("SELECT count(*) FROM strait_lab.record_grants") == "1"
     assert lab.sql("SELECT count(*) FROM strait_lab.action_grants") == "2"
     assert lab.sql("SELECT count(*) FROM strait_lab.outcome_grants") == "2"
+    assert lab.sql("SELECT count(*) FROM strait_lab.intake_grants") == "1"
     assert not reconcile(lab, None)
-    for missing in ("action", "outcome", "last_work", "last_action", "last_outcome"):
+    for missing in ("work", "record", "action", "outcome", "intake", "last_intake", "last_work", "last_action", "last_outcome"):
         assert not reconcile(lab, {**current, missing: None})
     assert lab.sql("SELECT rolcanlogin FROM pg_roles WHERE rolname='strait_local'") == "f"
     assert reconcile(lab, current)
@@ -403,7 +418,8 @@ def restore(lab, archive, current):
     assert lab.sql("SELECT last_value FROM strait.work_grants_grant_id_seq") == str(current["last_work"])
     assert lab.sql("SELECT last_value FROM strait_lab.action_grants_permission_id_seq") == str(current["last_action"])
     assert lab.sql("SELECT last_value FROM strait_lab.outcome_grants_permission_id_seq") == str(current["last_outcome"])
-    print("PASS: 復元不能な入力を拒否、現行許可の照合までログイン不可")
+    assert lab.sql("SELECT count(*) FROM strait_lab.intake_grants") == "0"
+    assert lab.sql("SELECT last_value FROM strait_lab.intake_grants_permission_id_seq") == str(current["last_intake"])
 
 
 def exercise(binaries):
@@ -418,6 +434,7 @@ def exercise(binaries):
 
         article = publication("acquisition", 730)
         report = publication("client_operations", 731)
+        intake = intake_recovery.prepare(source, report[0]["scope"])
         receipts = action_receipts(source)
         assert len(receipts) == 4
         observations = outcome_receipts(source)
@@ -428,11 +445,23 @@ def exercise(binaries):
         assert read_mcp(source, SCOPE, REISSUED) == sales
         point = source.sql("SELECT clock_timestamp() AT TIME ZONE 'UTC'")
         archive = run(dump, env=source.pg, check=True, stdout=PIPE, stderr=PIPE).stdout
+        intake_recovery.reissue(source, intake)
         contact, current = after_dump(source, sales, previous)
+        assert len(current["intake"]) == 1
+        source.sql("DELETE FROM strait_lab.intake_grants")
+        revoked = permissions(source)
+        assert revoked == {**current, "intake": []}
 
+    # 同じダンプを使い、撤回後に再発行した時点と全件撤回した時点を別々に検証する。
     start = monotonic()
     with empty_cluster(binaries) as target:
+        restore(target, archive, revoked)
+        intake_recovery.resume(target, intake, revoked["last_intake"])
+        print("PASS: 取込許可の全件撤回を反映し、採番上限を保って再開")
+
+    with empty_cluster(binaries) as target:
         restore(target, archive, current)
+        print("PASS: 復元不能な入力を拒否、現行許可の照合までログイン不可")
         assert read_mcp(target, SCOPE, REISSUED) == DENIED
         with target.http():
             assert target.post("contact", LIST)["result"]["events"] == []
@@ -457,6 +486,8 @@ def exercise(binaries):
         resume_outcomes(target, report[1], report[3], current, observations)
         assert target.sql("SELECT count(*) FROM strait.outcomes") == "3"
         print("PASS: 観測の受付と履歴を保持、追記許可の再発行後は新しい訂正だけ確定")
+        intake_recovery.resume(target, intake, current["last_intake"])
+        print("PASS: 明細の受付2件を保持し、許可の再発行後に保留を維持・解除した新規2件だけを確定")
         assert int(grant_reader(target)) > current["last_work"]
         assert read_mcp(target, SCOPE, REISSUED) == sales
         check_jobs(target, jobs)

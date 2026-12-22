@@ -9,6 +9,28 @@ use strait_contract::{Finality, Id, Period, Revision, SourceRef, Timestamp, Work
 
 pub const MAX_ROWS: usize = 1024;
 
+/// 再送された明細の行数と、期待した順での欠落出典を照合する。
+/// 行の識別は初回と同じ規則を使う。受領や保留の状態は変更しない。
+pub fn matches_file(
+    scope: WorkScope,
+    bytes: &[u8],
+    expected: &[Id],
+    row_count: usize,
+    absent: &[Id],
+) -> bool {
+    let Ok(raw) = file::rows(scope, bytes) else {
+        return false;
+    };
+    if raw.len() != row_count {
+        return false;
+    }
+    let seen: HashSet<_> = raw
+        .iter()
+        .filter_map(|row| file::key(row).map(|(id, _)| id))
+        .collect();
+    expected.iter().filter(|id| !seen.contains(*id)).eq(absent)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Metric {
     Cost,
@@ -79,7 +101,8 @@ pub enum Error {
     Citation,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Decision {
     First,
     Updated,
