@@ -9,6 +9,8 @@ from action_store import PERFORMED, allow, record
 from actions import check_event, defer, receipt
 from folio import configure, correct, save
 from lab import OTHER, SCOPE, empty_cluster, fixture, laboratory, packet, uid
+from outcome_store import allow as allow_outcome
+from outcomes import check_event_fields, correction, observation, receipt as outcome_receipt
 from sales import CONFLICT, DENIED, LIST, SAVE, result
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mcp"))
@@ -66,6 +68,7 @@ def prepare_work(lab, request):
         assert original["revision"] == 1 and original["draft"] == request["draft"]
         assert original["cited_sources"][-1]["source"]["revision"] == 1
         actions = ()
+        outcome = None
         if scope == SCOPE:
             lab.ingest(packet(True))
         else:
@@ -87,20 +90,36 @@ def prepare_work(lab, request):
             if scope["purpose"] == "client_operations":
                 assert original["cited_content"][-1]["receptions"]["value"] == "4"
                 assert work["sources"][-1]["content"]["receptions"]["value"] == "5"
-        return request, snapshot, actions
+            assert work["can_record_outcome"] is False and work["outcomes"] == []
+            allow_outcome(lab, scope["purpose"])
+            base = 780 if scope["purpose"] == "acquisition" else 790
+            outcome = {**observation(scope, work["actions"][-1]["implementation_id"]),
+                       "request_id": uid(base), "outcome_id": uid(base + 1)}
+            assert lab.post("outcome", outcome) == outcome_receipt(outcome, 1)
+            with_outcome = lab.post("work", read)
+            saved, = result(with_outcome)["outcomes"]
+            check_event_fields(saved, outcome, 1)
+            assert result(with_outcome) == {**work, "outcomes": [saved], "can_record_outcome": True}
+            snapshot = with_outcome
+        return request, snapshot, actions, outcome
 
 
-def recording(snapshot, allowed):
-    return {**snapshot, "result": {**snapshot["result"], "can_record_action": allowed}}
+def recording(snapshot, *, actions, outcomes):
+    return {**snapshot, "result": {**result(snapshot),
+                                  "can_record_action": actions, "can_record_outcome": outcomes}}
 
 
-def check_work(lab, request, snapshot, actions):
+def check_work(lab, request, snapshot, actions, outcome):
     scope = request["scope"]
     purpose = scope["purpose"]
+    article = purpose == "acquisition"
     read = {"operation": "read_work", "scope": scope}
     lab.scope["STRAIT_PURPOSE"] = purpose
-    web = recording(snapshot, purpose == "acquisition") if actions else snapshot
-    mcp = recording(snapshot, False) if actions else snapshot
+    if actions:
+        web = recording(snapshot, actions=article, outcomes=article)
+        mcp = recording(snapshot, actions=False, outcomes=False)
+    else:
+        web = mcp = snapshot
     assert read_mcp(lab, scope, uid(27)) == mcp
     assert read_mcp(lab, scope, uid(702)) == DENIED
     with lab.http():
@@ -119,11 +138,14 @@ def check_work(lab, request, snapshot, actions):
             assert lab.post("work", changed) == CONFLICT
         for action in actions:
             replay = lab.post("action", action)
-            if purpose == "acquisition":
+            if article:
                 assert result(replay) == receipt(action)
                 assert lab.post("action", {**action, "note": "別内容"}) == CONFLICT
             else:
                 assert replay == DENIED
+        if outcome is not None and article:
+            assert lab.post("outcome", outcome) == outcome_receipt(outcome, 1)
+            assert lab.post("outcome", {**outcome, "note": "別内容"}) == CONFLICT
         assert lab.post("work", read) == web
 
 
@@ -134,10 +156,11 @@ def resume_actions(lab, snapshot, actions, current, base):
     read = {"operation": "read_work", "scope": scope}
     new = {**done, "request_id": uid(base), "action_id": uid(base + 1), "note": "手動で案内を見直した。"}
     before = action_receipts(lab)
+    outcome_allowed = scope["purpose"] == "acquisition"
     with lab.http():
         if scope["purpose"] == "client_operations":
             assert lab.post("action", new) == DENIED
-            assert lab.post("work", read) == recording(snapshot, False)
+            assert lab.post("work", read) == recording(snapshot, actions=False, outcomes=False)
             assert action_receipts(lab) == before
             allow(lab, scope["purpose"])
             grant, permission = report_permission(lab)
@@ -145,17 +168,56 @@ def resume_actions(lab, snapshot, actions, current, base):
             assert permission > current["last_action"]
             for old in actions:
                 assert lab.post("action", old) == CONFLICT
-        assert lab.post("work", read) == snapshot
+        before_work = recording(snapshot, actions=True, outcomes=outcome_allowed)
+        assert lab.post("work", read) == before_work
         for _ in range(2):
             assert result(lab.post("action", new)) == receipt(new)
         updated = lab.post("work", read)
         events = result(updated)["actions"]
         assert events[:-1] == result(snapshot)["actions"]
         check_event(events[-1], new)
+        assert result(updated) == {**result(before_work), "actions": events}
     after = action_receipts(lab)
     assert after[:-1] == before and after[-1]["request_id"] == new["request_id"]
     check_replay_ids(lab, [new], after)
-    assert read_mcp(lab, scope, uid(27)) == recording(updated, False)
+    assert read_mcp(lab, scope, uid(27)) == recording(updated, actions=False, outcomes=False)
+
+
+def outcome_receipts(lab):
+    return json.loads(lab.sql("""
+        SELECT jsonb_agg(r ORDER BY event_id) FROM strait_lab.outcome_receipts r;
+    """))
+
+
+def resume_outcomes(lab, snapshot, first, current, receipts):
+    scope = first["scope"]
+    lab.scope["STRAIT_PURPOSE"] = scope["purpose"]
+    read = {"operation": "read_work", "scope": scope}
+    second = {**correction(first), "request_id": uid(792)}
+    with lab.http():
+        before = lab.post("work", read)
+        assert result(before)["outcomes"] == result(snapshot)["outcomes"]
+        assert result(before)["can_record_outcome"] is False
+        assert lab.post("outcome", first) == lab.post("outcome", second) == DENIED
+        assert lab.post("work", read) == before
+        assert outcome_receipts(lab) == receipts
+
+        allow_outcome(lab, scope["purpose"])
+        grant, permission = report_outcome_permission(lab)
+        assert any(row["grant_id"] == grant for row in current["outcome"])
+        assert permission > current["last_outcome"]
+        assert lab.post("outcome", first) == CONFLICT
+        for _ in range(2):
+            assert lab.post("outcome", second) == outcome_receipt(second, 2)
+        updated = lab.post("work", read)
+        old, new = result(updated)["outcomes"]
+        assert [old] == result(before)["outcomes"]
+        check_event_fields(new, second, 2)
+        assert result(updated) == {**result(before), "can_record_outcome": True, "outcomes": [old, new]}
+    after = outcome_receipts(lab)
+    assert after[:-1] == receipts and after[-1]["request_id"] == second["request_id"]
+    assert (after[-1]["grant_id"], after[-1]["permission_id"]) == (grant, permission)
+    assert read_mcp(lab, scope, uid(27)) == recording(updated, actions=False, outcomes=False)
 
 
 def prepare_jobs(lab):
@@ -211,6 +273,14 @@ def report_permission(lab):
     """))
 
 
+def report_outcome_permission(lab):
+    return json.loads(lab.sql("""
+        SELECT jsonb_build_array(grant_id, permission_id)
+        FROM strait_lab.outcome_grants JOIN strait.work_grants USING (grant_id)
+        WHERE purpose='client_operations';
+    """))
+
+
 def after_dump(lab, sales, previous_grant):
     lab.scope["STRAIT_PURPOSE"] = "sales"
     draft, = sales["result"]["drafts"]
@@ -220,26 +290,35 @@ def after_dump(lab, sales, previous_grant):
     with lab.http():
         assert len(lab.post("contact", contact)["result"]["events"]) == 1
     grant, permission = report_permission(lab)
+    outcome_grant, outcome_permission = report_outcome_permission(lab)
+    assert outcome_grant == grant
     lab.sql("""
         DELETE FROM strait.work_grants WHERE actor_id=:'actor'
            OR (purpose='client_operations' AND operation='save_draft');
         DELETE FROM strait_lab.record_grants;
         DELETE FROM strait_lab.action_grants WHERE grant_id=:'grant';
+        DELETE FROM strait_lab.outcome_grants WHERE grant_id=:'grant';
     """, "-v", "actor=" + REISSUED, "-v", "grant=" + str(grant))
     allow(lab, "client_operations")
     same_grant, reissued = report_permission(lab)
     assert same_grant == grant and reissued > permission
+    allow_outcome(lab, "client_operations")
+    same_grant, reissued_outcome = report_outcome_permission(lab)
+    assert same_grant == grant and reissued_outcome > outcome_permission
     assert grant_reader(lab) != previous_grant
     assert read_mcp(lab, SCOPE, REISSUED) == sales
-    # 別の閲覧者に両方の許可を発行して取り消し、現行の最大番号と採番上限を分ける。
+    # 別の閲覧者への許可を発行して取り消し、現行の最大番号と採番上限を分ける。
     lab.sql("""
         WITH reader AS (
             INSERT INTO strait.work_grants (actor_id,business_id,purpose,work_id,entry,operation)
             SELECT :'actor',business_id,purpose,work_id,entry,operation
             FROM strait.work_grants WHERE grant_id=:'grant'
             RETURNING grant_id
+        ), writer AS (
+            INSERT INTO strait_lab.action_grants (grant_id) SELECT grant_id FROM reader
+            RETURNING grant_id
         )
-        INSERT INTO strait_lab.action_grants SELECT grant_id FROM reader;
+        INSERT INTO strait_lab.outcome_grants (grant_id) SELECT grant_id FROM writer;
         DELETE FROM strait.work_grants WHERE actor_id=:'actor';
     """, "-v", "actor=" + uid(702), "-v", "grant=" + str(grant))
     # 演習中はここで更新を止め、現行の発行番号と許可範囲をダンプの外で保持する。
@@ -248,18 +327,22 @@ def after_dump(lab, sales, previous_grant):
             'work', (SELECT jsonb_agg(g) FROM strait.work_grants g),
             'record', (SELECT coalesce(jsonb_agg(grant_id),'[]') FROM strait_lab.record_grants),
             'action', (SELECT jsonb_agg(a) FROM strait_lab.action_grants a),
+            'outcome', (SELECT jsonb_agg(o) FROM strait_lab.outcome_grants o),
             'last_work', (SELECT last_value FROM strait.work_grants_grant_id_seq),
-            'last_action', (SELECT last_value FROM strait_lab.action_grants_permission_id_seq));
+            'last_action', (SELECT last_value FROM strait_lab.action_grants_permission_id_seq),
+            'last_outcome', (SELECT last_value FROM strait_lab.outcome_grants_permission_id_seq));
     """))
     assert max(row["grant_id"] for row in current["work"]) < current["last_work"]
     assert max(row["permission_id"] for row in current["action"]) < current["last_action"]
+    assert max(row["permission_id"] for row in current["outcome"]) < current["last_outcome"]
     return contact, current
 
 
 def reconcile(lab, current):
-    if not current or not all(isinstance(current.get(key), list) for key in ("work", "record", "action")):
+    if not current or not all(isinstance(current.get(key), list) for key in ("work", "record", "action", "outcome")):
         return False
-    if not all(type(current.get(key)) is int and current[key] > 0 for key in ("last_work", "last_action")):
+    if not all(type(current.get(key)) is int and current[key] > 0
+               for key in ("last_work", "last_action", "last_outcome")):
         return False
     # 完全一致する行だけ残す。ダンプ後の新しい許可をここから発行しない。
     lab.sql("""
@@ -273,16 +356,21 @@ def reconcile(lab, current):
         DELETE FROM strait_lab.action_grants g
           WHERE NOT EXISTS (SELECT FROM jsonb_array_elements(:'current'::jsonb->'action') a
                             WHERE a.value = to_jsonb(g));
-        -- 撤回済みの発行番号も含めて、両方の採番を進めてから利用を再開する。
+        DELETE FROM strait_lab.outcome_grants g
+          WHERE NOT EXISTS (SELECT FROM jsonb_array_elements(:'current'::jsonb->'outcome') a
+                            WHERE a.value = to_jsonb(g));
+        -- 撤回済みの発行番号も含めて、採番を進めてから利用を再開する。
         SELECT setval('strait.work_grants_grant_id_seq',
                       greatest(last_value, :'last_work'::bigint)) FROM strait.work_grants_grant_id_seq;
         SELECT setval('strait_lab.action_grants_permission_id_seq',
                       greatest(last_value, :'last_action'::bigint)) FROM strait_lab.action_grants_permission_id_seq;
+        SELECT setval('strait_lab.outcome_grants_permission_id_seq',
+                      greatest(last_value, :'last_outcome'::bigint)) FROM strait_lab.outcome_grants_permission_id_seq;
         GRANT strait_app TO strait_local;
         ALTER ROLE strait_local LOGIN;
         COMMIT;
     """, "-v", "current=" + json.dumps(current), "-v", "last_work=" + str(current["last_work"]),
-            "-v", "last_action=" + str(current["last_action"]))
+            "-v", "last_action=" + str(current["last_action"]), "-v", "last_outcome=" + str(current["last_outcome"]))
     return True
 
 
@@ -303,15 +391,18 @@ def restore(lab, archive, current):
     run(command, env=lab.pg, input=archive, check=True, stdout=PIPE, stderr=PIPE)
     assert lab.sql("SELECT count(*) FROM strait_lab.record_grants") == "1"
     assert lab.sql("SELECT count(*) FROM strait_lab.action_grants") == "2"
+    assert lab.sql("SELECT count(*) FROM strait_lab.outcome_grants") == "2"
     assert not reconcile(lab, None)
-    for missing in ("action", "last_work", "last_action"):
+    for missing in ("action", "outcome", "last_work", "last_action", "last_outcome"):
         assert not reconcile(lab, {**current, missing: None})
     assert lab.sql("SELECT rolcanlogin FROM pg_roles WHERE rolname='strait_local'") == "f"
     assert reconcile(lab, current)
     assert lab.sql("SELECT count(*) FROM strait_lab.record_grants") == "0"
     assert lab.sql("SELECT count(*) FROM strait_lab.action_grants") == "1"
+    assert lab.sql("SELECT count(*) FROM strait_lab.outcome_grants") == "1"
     assert lab.sql("SELECT last_value FROM strait.work_grants_grant_id_seq") == str(current["last_work"])
     assert lab.sql("SELECT last_value FROM strait_lab.action_grants_permission_id_seq") == str(current["last_action"])
+    assert lab.sql("SELECT last_value FROM strait_lab.outcome_grants_permission_id_seq") == str(current["last_outcome"])
     print("PASS: 復元不能な入力を拒否、現行許可の照合までログイン不可")
 
 
@@ -329,6 +420,8 @@ def exercise(binaries):
         report = publication("client_operations", 731)
         receipts = action_receipts(source)
         assert len(receipts) == 4
+        observations = outcome_receipts(source)
+        assert len(observations) == 2
         jobs = prepare_jobs(source)
         previous = grant_reader(source)
         sales = sales_case[1]
@@ -359,6 +452,11 @@ def exercise(binaries):
         assert target.sql("SELECT count(*) FROM strait.decisions") == "6"
         assert target.sql("SELECT count(*) FROM strait.implementations") == "4"
         print("PASS: 施策の判断・実施・受付を保持、追記許可の再発行後は新規要求だけ確定")
+        assert outcome_receipts(target) == observations
+        assert target.sql("SELECT count(*) FROM strait.outcomes") == "2"
+        resume_outcomes(target, report[1], report[3], current, observations)
+        assert target.sql("SELECT count(*) FROM strait.outcomes") == "3"
+        print("PASS: 観測の受付と履歴を保持、追記許可の再発行後は新しい訂正だけ確定")
         assert int(grant_reader(target)) > current["last_work"]
         assert read_mcp(target, SCOPE, REISSUED) == sales
         check_jobs(target, jobs)

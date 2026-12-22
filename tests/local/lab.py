@@ -54,7 +54,7 @@ class Lab:
 
     def sql(self, command, *args, reject=False):
         result = run(["psql", "-XwqAt", "-v", "ON_ERROR_STOP=1", *args], env=self.pg,
-                     input=command, encoding="utf-8", stdout=PIPE, stderr=PIPE if reject else None,
+                     input=command, encoding="utf-8", stdout=PIPE, stderr=PIPE if reject or "VERBOSITY=sqlstate" in args else None,
                      check=not reject)
         if reject and (result.returncode != 3 or reject not in result.stderr):
             raise RuntimeError("期待した理由で取込が拒否されなかった")
@@ -81,6 +81,7 @@ class Lab:
             self.sql("", "-f", str(migration))
         self.sql("", "-f", "db/fixtures/contacts.sql")
         self.sql("", "-f", "db/fixtures/actions.sql")
+        self.sql("", "-f", "db/fixtures/outcomes.sql")
         self.sql("INSERT INTO strait_lab.record_grants SELECT grant_id FROM strait.work_grants "
                  "WHERE actor_id=:'web' AND entry='web' AND operation='read_work';", "-v", "web=" + uid(26))
         self.ingest(packet())

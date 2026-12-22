@@ -43,6 +43,19 @@ SELECT w.objective,latest.run_id,
                       FROM materials m
                       ORDER BY m.recorded_at DESC,m.run_id DESC,m.period_start,m.source_id,m.revision)) AS materials,
        to_jsonb(ARRAY(SELECT to_jsonb(d) FROM drafts d ORDER BY d.artifact_id,d.revision)) AS drafts,
+       strait_lab.may_record_outcome() AS can_record_outcome,
+       to_jsonb(ARRAY(SELECT jsonb_build_object(
+           'implementation_id',o.implementation_id,'outcome_id',o.outcome_id,'revision',o.revision,
+           'kind',o.kind,'metric',o.metric,'unit',o.unit,
+           'period',jsonb_build_object(
+               'start_at',(to_jsonb((o.period_start AT TIME ZONE 'UTC') + o.time_zone::interval) #>> '{}') || o.time_zone,
+               'end_at',(to_jsonb((o.period_end AT TIME ZONE 'UTC') + o.time_zone::interval) #>> '{}') || o.time_zone,
+               'time_zone',o.time_zone),
+           'observation_status',o.observation_status,'finality',o.finality,'value',o.value,'note',o.note,
+           'observed_at',o.observed_at,'measurement_run_id',o.measurement_run_id,
+           'source_id',o.source_id,'source_revision',o.source_revision)
+           FROM strait_lab.outcome_events o
+           WHERE o.business_id=$1 AND o.purpose=$2 AND o.work_id=$3 ORDER BY o.event_id)) AS outcomes,
        strait_lab.may_record_action() AS can_record_action,
        to_jsonb(ARRAY(SELECT jsonb_build_object(
            'action_id',e.action_id,'artifact_id',e.artifact_id,'revision',e.revision,

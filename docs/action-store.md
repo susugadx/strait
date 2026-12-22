@@ -16,7 +16,7 @@ psql -X -d strait_lab -c "SELECT current_database(), to_regclass('strait_lab.act
 psql -X -v ON_ERROR_STOP=1 -d strait_lab -f db/fixtures/actions.sql
 ```
 
-成功後に新版を起動し、保存済みの版と引用の一致を確認する。未適用のまま起動すると集客・報告の読取は `unavailable` になる。適用に失敗した場合は起動を保留し、接続先と適用済みの版を確認する。
+成功後に[施策結果の準備](outcome-store.md#隔離-db-の準備)まで済ませてから新版を起動し、保存済みの版と引用の一致を確認する。未適用のまま起動すると集客・報告の読取は `unavailable` になる。適用に失敗した場合は起動を保留し、接続先と適用済みの版を確認する。
 
 ## 仕事と版の対応
 

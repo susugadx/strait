@@ -47,6 +47,25 @@ struct Event {
     review_at: Option<Timestamp>,
 }
 
+#[derive(Deserialize, Serialize)]
+struct Outcome {
+    implementation_id: Id,
+    outcome_id: Id,
+    revision: Revision,
+    kind: String,
+    metric: String,
+    unit: String,
+    period: strait_contract::Period,
+    observation_status: String,
+    finality: Option<String>,
+    value: Option<u32>,
+    note: Text,
+    observed_at: Timestamp,
+    measurement_run_id: Id,
+    source_id: Id,
+    source_revision: Revision,
+}
+
 pub(super) struct Snapshot {
     purpose: Purpose,
     objective: Text,
@@ -55,6 +74,8 @@ pub(super) struct Snapshot {
     saved: Vec<Saved>,
     can_record_action: bool,
     actions: Vec<Event>,
+    can_record_outcome: bool,
+    outcomes: Vec<Outcome>,
 }
 
 struct Resolved<'a> {
@@ -135,11 +156,23 @@ impl Snapshot {
             materials,
             saved,
             can_record_action: row.try_get("can_record_action").map_err(|_| Unavailable)?,
+            can_record_outcome: row.try_get("can_record_outcome").map_err(|_| Unavailable)?,
+            outcomes: serde_json::from_value(row.try_get("outcomes").map_err(|_| Unavailable)?)
+                .map_err(|_| Denied)?,
             actions: serde_json::from_value(row.try_get("actions").map_err(|_| Unavailable)?)
                 .map_err(|_| Denied)?,
         };
         for event in &result.actions {
             result.check_version(event.artifact_id, event.revision)?;
+        }
+        // 施策とその結果は同じ SQL の時点から読む。実施版に戻れない観測は返さない。
+        for outcome in &result.outcomes {
+            if !result.actions.iter().any(|event| {
+                event.disposition == "accepted"
+                    && event.implementation_id == Some(outcome.implementation_id)
+            }) {
+                return Err(Denied);
+            }
         }
         for item in &result.saved {
             result.check_parent(&item.draft)?;
@@ -224,7 +257,8 @@ impl Snapshot {
         let mut result = json!({
             "operation":"read_work","scope":scope,"objective":self.objective,"sources":current.sources,
             "drafts":drafts,
-            "can_record_action":self.can_record_action,"actions":self.actions
+            "can_record_action":self.can_record_action,"actions":self.actions,
+            "can_record_outcome":self.can_record_outcome,"outcomes":self.outcomes
         });
         current.attach(&mut result);
         if self.purpose == Purpose::Acquisition {
