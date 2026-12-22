@@ -6,6 +6,7 @@ use serde::{Deserialize, Deserializer, Serialize, de::Error};
 
 use crate::{ErrorCode, Id, Period, SourceRef, Text, value};
 
+pub mod claims;
 pub mod unit_cost;
 
 /// 本文を改訂しても、比較する値は選んだ出典版から読み直す。
