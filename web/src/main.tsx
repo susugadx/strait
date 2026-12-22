@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
-import { ApiError, readContacts, readScope, readToken, readWork } from './api.ts';
+import { ApiError, readContacts, readContext, readToken, readWork } from './api.ts';
 import { Workspace, Shell } from './workspace.tsx';
 import { SheetWorkspace } from './sheet-workspace.tsx';
 import './styles.css';
@@ -12,13 +12,13 @@ function Desk({ token }: { token: string }) {
     // 端末のオフライン通知にかかわらず、ローカルの閲覧許可を再確認する。
     networkMode: 'always',
     queryFn: async ({ signal }) => {
-      const scope = await readScope(token, signal);
+      const { scope, researchDemo } = await readContext(token, signal);
       if (scope.purpose !== 'sales') return { sheet: await readWork(token, scope, signal) };
       const [work, contacts] = await Promise.all([
         readWork(token, scope, signal),
         readContacts(token, scope, signal),
       ]);
-      return { work, contacts };
+      return { work, contacts, researchDemo };
     },
   });
 
@@ -50,7 +50,7 @@ function Desk({ token }: { token: string }) {
   const reload = () => query.refetch();
   return sheet
     ? <SheetWorkspace key={key} token={token} work={sheet} activity={activity} reload={reload} />
-    : <Workspace key={key} token={token} work={work} contacts={contacts} activity={activity} reload={reload} />;
+    : <Workspace key={key} token={token} researchDemo={query.data.researchDemo === true} work={work} contacts={contacts} activity={activity} reload={reload} />;
 }
 
 function Session({ token }: { token: string }) {

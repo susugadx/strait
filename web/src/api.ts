@@ -50,7 +50,7 @@ function unavailable(): never {
   throw new ApiError('unavailable');
 }
 
-type OperationPath = '/api/work' | '/api/contact' | '/api/action';
+type OperationPath = '/api/work' | '/api/contact' | '/api/action' | '/api/research';
 
 async function post(token: string, path: '/api/context' | OperationPath, input: object, signal?: AbortSignal) {
   const timeout = AbortSignal.timeout(15_000);
@@ -97,21 +97,27 @@ function isScope(value: unknown): value is DeskScope {
     && isId(scope.business_id) && isId(scope.work_id);
 }
 
-function matchesScope(value: unknown, scope: DeskScope): boolean {
+export function matchesScope(value: unknown, scope: DeskScope): boolean {
   return isScope(value) && value.purpose === scope.purpose
     && value.business_id === scope.business_id && value.work_id === scope.work_id;
 }
 
-async function resultOf(token: string, path: OperationPath, request: object, signal?: AbortSignal) {
+export async function resultOf(token: string, path: OperationPath, request: object, signal?: AbortSignal) {
   const body = await post(token, path, request, signal);
   return body.status === 'ok' ? asRecord(body.result) : unavailable();
 }
 
-export async function readScope(token: string, signal?: AbortSignal): Promise<DeskScope> {
+export async function readContext(token: string, signal?: AbortSignal): Promise<{
+  scope: DeskScope;
+  researchDemo: boolean;
+}> {
   const body = await post(token, '/api/context', {}, signal);
   if (!isScope(body.scope)) return unavailable();
   const { business_id, work_id, purpose } = body.scope;
-  return { business_id, work_id, purpose };
+  return {
+    scope: { business_id, work_id, purpose },
+    researchDemo: purpose === 'sales' && body.research_demo === true,
+  };
 }
 
 export function readWork(token: string, scope: Scope, signal?: AbortSignal): Promise<Work>;

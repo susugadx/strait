@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { ApiError, readContacts, readScope, readToken, readWork, recordContact, saveDraft } from '../src/api.ts';
+import { ApiError, readContacts, readContext, readToken, readWork, recordContact, saveDraft } from '../src/api.ts';
 import { comparisonCandidates, displayId, draftContent, isLatest, nextContact, periodLabel, sameVersion, validText } from '../src/model.ts';
 
 function fixture(file) {
@@ -65,9 +65,20 @@ test('context and work use only relative POST requests and the exact shared scop
     return Response.json(replies.shift());
   });
 
-  assert.deepEqual(await readScope(token), scope);
+  assert.deepEqual(await readContext(token), { scope, researchDemo: false });
   assert.deepEqual(await readWork(token, scope), readResponse.result);
   assert.equal(urls.length, 0);
+});
+
+test('追加調査は専用営業デモだけに表示し、表示指定を仕事の範囲に混ぜない', async t => {
+  const other = { ...scope, purpose: 'acquisition' };
+  const replies = [
+    { scope, research_demo: true }, { scope, research_demo: 'true' }, { scope: other, research_demo: true },
+  ];
+  t.mock.method(globalThis, 'fetch', async () => Response.json(replies.shift()));
+  assert.deepEqual(await readContext(token), { scope, researchDemo: true });
+  assert.deepEqual(await readContext(token), { scope, researchDemo: false });
+  assert.deepEqual(await readContext(token), { scope: other, researchDemo: false });
 });
 
 test('a read response belonging to a different work is discarded', async (t) => {
@@ -83,7 +94,7 @@ test('HTTP permission failure hides a raw response and JSON denial also fails cl
     Response.json(fixture('denied.response')),
   ];
   t.mock.method(globalThis, 'fetch', async () => responses.shift());
-  await assert.rejects(readScope(token), { name: 'Error', message: 'denied', code: 'denied' });
+  await assert.rejects(readContext(token), { name: 'Error', message: 'denied', code: 'denied' });
   await assert.rejects(readWork(token, scope), { name: 'Error', message: 'denied', code: 'denied' });
 });
 

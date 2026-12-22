@@ -2,35 +2,13 @@
 use std::{env, time::Duration};
 
 use crate::{
-    access::{authorized, uuid},
+    access::{begin_research, uuid},
     local::{Context, connect},
 };
 use strait_contract::{
     ErrorCode::{self, Denied, Unavailable},
     Id,
 };
-use strait_policy::Operation;
-use tokio_postgres::{Client, IsolationLevel, Transaction};
-
-// 専用関数は同じ取引の直前の閲覧許可と現在の追加調査許可を照合する。
-async fn begin_research<'a>(
-    client: &'a mut Client,
-    ctx: &Context,
-) -> Result<Transaction<'a>, ErrorCode> {
-    let tx = client
-        .build_transaction()
-        .isolation_level(IsolationLevel::ReadCommitted)
-        .start()
-        .await
-        .map_err(|_| Unavailable)?;
-    if !authorized(&tx, ctx, ctx.scope, Operation::ReadWork).await?
-        || !authorized(&tx, ctx, ctx.scope, Operation::RequestResearch).await?
-    {
-        tx.commit().await.map_err(|_| Unavailable)?;
-        return Err(Denied);
-    }
-    Ok(tx)
-}
 
 pub async fn run_local_research() -> Result<(), ErrorCode> {
     let call = async {

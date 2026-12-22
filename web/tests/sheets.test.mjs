@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { readScope, readWork, saveDraft } from '../src/api.ts';
+import { readContext, readWork, saveDraft } from '../src/api.ts';
 import { isDue, lastAction } from '../src/actions.ts';
 import { buildDraft, countLabel, editorKey, resolveSheet, sourceRefs, versionRef } from '../src/sheet.ts';
 
@@ -62,7 +62,7 @@ test('新規記事とSNS原稿・サイト修正案で本文、指標、保存�
     saved({ ...articleId, revision: 2 }, { ...article, headline: '新しい見出し' }, memo(1)),
   ]);
   const requests = mockRead(t, result);
-  const sheet = await readWork(token, await readScope(token));
+  const sheet = await readWork(token, (await readContext(token)).scope);
   assert.deepEqual(requests, [
     { url: '/api/context', body: {} }, { url: '/api/work', body: { operation: 'read_work', scope: acquisition } },
   ]);
@@ -132,7 +132,7 @@ test('未保存の入力が参照した資料が再読込で消えたら、別�
 test('顧客向け報告は当時の受付4件を維持し、訂正後の5件に切り替えると後期だけ版2になる', async t => {
   const result = work(operations, observations('corrected', 2), [saved(other, report, observations('after'), both)], both);
   mockRead(t, result);
-  const sheet = await readWork(token, await readScope(token));
+  const sheet = await readWork(token, (await readContext(token)).scope);
   const original = resolveSheet(sheet, other);
   assert.equal(countLabel(original.references.content[1].receptions), '4 件');
   assert.deepEqual(buildDraft(original), report);
@@ -183,7 +183,7 @@ test('別目的、引用順の誤り、元記事の欠落、判定や取得状�
   current[1].content.receptions = { state: 'measured', value: '18446744073709551616' };
   await reject(operations);
   result.scope = { ...operations, purpose: 'exploration' };
-  await assert.rejects(readScope(token), { code: 'unavailable' });
+  await assert.rejects(readContext(token), { code: 'unavailable' });
 });
 
 test('保存結果の仕事と目的を照合し、権限拒否時の詳細を出さない', async t => {
