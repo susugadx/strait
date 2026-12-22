@@ -41,7 +41,7 @@ python3 -B tests/browser/demo.py server/target/debug
 
 ### 自社集客の原稿を取り出す
 
-[保存版の出力](acquisition.md#保存版の出力)は架空の資料を使った社内作業に限る。ブラウザー試験では Markdown を保存し、クリップボードへの書込みはブラウザー内で模擬する。OS のクリップボードを読み書きしない。
+[営業の提案と初回連絡文](sales.md#保存版の出力)と[集客の保存版の出力](acquisition.md#保存版の出力)は架空の資料を使った社内作業に限る。ブラウザー試験では Markdown を保存し、クリップボードへの書込みはブラウザー内で模擬する。OS のクリップボードを読み書きしない。
 
 ## 顧客報告に明細を取り込む
 
@@ -115,6 +115,7 @@ python3 -B tests/browser/sales.py server/target/debug
 python3 -B tests/browser/research.py server/target/debug
 python3 -B tests/browser/publications.py server/target/debug
 python3 -B tests/browser/manuscript.py server/target/debug
+python3 -B tests/browser/offer.py server/target/debug
 python3 -B tests/browser/actions.py server/target/debug
 python3 -B tests/browser/outcomes.py server/target/debug
 python3 -B tests/browser/exports.py server/target/debug

@@ -3,6 +3,7 @@ import { ResearchDesk } from './research-desk.tsx';
 import type { ReactNode } from 'react';
 import { useSubmission, type Connection } from './submission.tsx';
 import type { ComparisonTarget, ContactEvent, Version, Work } from './contract.ts';
+import { SalesPanel } from './manuscript-panel.tsx';
 import { DraftEditor, type Editing } from './editor.tsx';
 import { comparisonCandidates, date, displayId, draftLabel, isLatest, periodLabel, sameVersion } from './model.ts';
 
@@ -54,6 +55,7 @@ export function Workspace({ work, contacts, researchDemo, ...connection }: Conne
   work: Work; contacts: ContactEvent[]; researchDemo: boolean;
 }) {
   const { activity } = connection;
+  const [offerStopped, setOfferStopped] = useState(false);
   const [overrides, setOverrides] = useState<Partial<ComparisonTarget>>({});
   const filter = { ...work.target, ...overrides };
   const [selection, setSelection] = useState<Selection | undefined>(() => {
@@ -84,10 +86,12 @@ export function Workspace({ work, contacts, researchDemo, ...connection }: Conne
   }
   const { frozen, message, submit, refresh, clearNotice } = useSubmission(connection, version => {
     editFields({ proposal: undefined, outreach: undefined });
+    setOfferStopped(false);
     setSelection(version);
   }, () => editFields({ note: undefined, chosen: undefined }));
 
   function choose(next: Selection) {
+    setOfferStopped(false);
     setSelection(next);
     clearNotice();
     if (window.matchMedia('(max-width: 760px)').matches) goToSection('editor');
@@ -210,6 +214,13 @@ export function Workspace({ work, contacts, researchDemo, ...connection }: Conne
             disabled={frozen} submit={submit}
           /> : <p className="empty editor-empty">候補を選ぶと、根拠の確認と下書きの編集ができます。</p>}
         </section>
+        {offerStopped && <p className="notice error" role="alert" data-testid="offer-stopped">
+          閲覧許可または保存版の一致を確認できなかったため、提案・連絡文の出力を中止しました。宛先と版を確認してからやり直してください。
+        </p>}
+        {!frozen && saved && active && <SalesPanel key={editorKey} token={connection.token}
+          work={work} saved={saved} frozen={frozen}
+          onCheck={() => { setOfferStopped(false); clearNotice(); }}
+          onMismatch={async () => { setOfferStopped(true); await refresh(); }} />}
       </div>
     </div>
   </Shell>;

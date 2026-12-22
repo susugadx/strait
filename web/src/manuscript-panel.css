@@ -30,4 +30,6 @@
   white-space: pre-wrap;
 }
 
+.manuscript-preview .manuscript-text + h3 { margin-top: 12px; }
+
 .manuscript-manual button { margin-top: 8px; }
