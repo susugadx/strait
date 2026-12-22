@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { ResearchDesk } from './research-desk.tsx';
 import type { ReactNode } from 'react';
 import { useSubmission, type Connection } from './submission.tsx';
 import type { ComparisonTarget, ContactEvent, Version, Work } from './contract.ts';
@@ -49,7 +50,9 @@ export function goToSection(target: string) {
   section?.focus({ preventScroll: true });
 }
 
-export function Workspace({ work, contacts, ...connection }: Connection & { work: Work; contacts: ContactEvent[] }) {
+export function Workspace({ work, contacts, researchDemo, ...connection }: Connection & {
+  work: Work; contacts: ContactEvent[]; researchDemo: boolean;
+}) {
   const { activity } = connection;
   const [overrides, setOverrides] = useState<Partial<ComparisonTarget>>({});
   const filter = { ...work.target, ...overrides };
@@ -154,6 +157,7 @@ export function Workspace({ work, contacts, ...connection }: Connection & { work
             </div>
           </section>
 
+          {researchDemo && <ResearchDesk work={work} token={connection.token} frozen={frozen} onDenied={() => void refresh()} />}
           <section id="saved-drafts" className="panel saved-panel" tabIndex={-1} aria-labelledby="saved-heading">
             <div className="panel-heading">
               <h2 id="saved-heading">保存済みの下書き</h2>

@@ -6,7 +6,7 @@ use strait_contract::{
     Id, Purpose, Revision, SourceRef, WorkScope,
 };
 use strait_policy::{self as policy, Entry, Grant, Operation};
-use tokio_postgres::{Transaction, error::SqlState};
+use tokio_postgres::{Client, IsolationLevel, Transaction, error::SqlState};
 use uuid::Uuid;
 
 pub(super) fn purpose(value: Purpose) -> Result<(&'static str, policy::Purpose), ErrorCode> {
@@ -20,6 +20,26 @@ pub(super) fn purpose(value: Purpose) -> Result<(&'static str, policy::Purpose),
 
 pub(super) fn uuid(id: Id) -> Uuid {
     Uuid::parse_str(&String::from(id)).expect("共通契約で検証済みのUUID")
+}
+
+// 専用関数は同じ取引の直前の閲覧許可と現在の追加調査許可を照合する。
+pub(super) async fn begin_research<'a>(
+    client: &'a mut Client,
+    ctx: &Context,
+) -> Result<Transaction<'a>, ErrorCode> {
+    let tx = client
+        .build_transaction()
+        .isolation_level(IsolationLevel::ReadCommitted)
+        .start()
+        .await
+        .map_err(|_| Unavailable)?;
+    if !authorized(&tx, ctx, ctx.scope, Operation::ReadWork).await?
+        || !authorized(&tx, ctx, ctx.scope, Operation::RequestResearch).await?
+    {
+        tx.commit().await.map_err(|_| Unavailable)?;
+        return Err(Denied);
+    }
+    Ok(tx)
 }
 
 pub(super) async fn authorized(

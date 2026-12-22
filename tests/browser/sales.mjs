@@ -52,6 +52,7 @@ async function open(width, interrupt) {
     throw new Error('試験用ページに接続できません');
   }
   await page.getByTestId('candidate-option').first().waitFor();
+  assert.equal(await page.getByRole('region', { name: '追加調査', exact: true }).count(), 0);
   assert.equal(new URL(page.url()).hash, '');
   await widthFits(page);
   return page;

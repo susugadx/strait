@@ -19,7 +19,7 @@ use std::{
     sync::Arc,
 };
 use strait_policy::Entry;
-use strait_server::{execute_work, web_action, web_contacts, web_context};
+use strait_server::{execute_work, web_action, web_contacts, web_context, web_receipt};
 use tokio::net::TcpListener;
 
 struct Access {
@@ -162,6 +162,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 });
                 route.post("/work", async |body: Bytes| {
                     Json(execute_work(Entry::Web, &body).await)
+                });
+                route.post("/research", async |body: Bytes| {
+                    Json(web_receipt(&body).await)
                 });
                 route.post("/contact", async |body: Bytes| {
                     Json(web_contacts(&body).await)

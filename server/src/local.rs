@@ -202,7 +202,14 @@ pub async fn web_context() -> serde_json::Value {
         if !allowed {
             return Err(ErrorCode::Denied);
         }
-        Ok(serde_json::json!({"scope":ctx.scope}))
+        let mut context = serde_json::json!({"scope":ctx.scope});
+        // 専用デモの表示指定。閲覧や調査の許可は各操作で改めて確認する。
+        if ctx.scope.purpose == Purpose::Sales
+            && env::var_os("STRAIT_WEB_RESEARCH_DEMO").as_deref() == Some("1".as_ref())
+        {
+            context["research_demo"] = serde_json::Value::Bool(true);
+        }
+        Ok(context)
     };
     tokio::time::timeout(Duration::from_secs(12), call)
         .await
