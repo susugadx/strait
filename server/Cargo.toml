@@ -13,6 +13,7 @@ serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.11.3"
 strait-intake = { path = "../crates/strait-intake" }
 strait-contract = { path = "../crates/strait-contract" }
+strait-discovery = { path = "../crates/strait-discovery" }
 strait-policy = { path = "../crates/strait-policy" }
 time = { version = "0.3", features = ["formatting", "parsing"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-std", "io-util", "time"] }

@@ -5,7 +5,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from secrets import token_hex
 from select import select
-from subprocess import PIPE, Popen, TimeoutExpired, run
+from subprocess import PIPE, CalledProcessError, Popen, TimeoutExpired, run
 from tempfile import TemporaryDirectory
 from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener
@@ -42,6 +42,10 @@ def packet(correction=False):
     return data
 
 
+class ComparisonDenied(Exception):
+    """閲覧許可や登録条件を確認できなかった。"""
+
+
 class Lab:
     def __init__(self, directory, binaries):
         self.path = Path(binaries).resolve()
@@ -67,10 +71,19 @@ class Lab:
             if reject == "invalid fixture" and 'invalid fixture' in validated.stderr:
                 return
             raise ValueError("読取条件を満たさない取込")
-        self.sql("", "-v", "packet=" + validated.stdout.strip(), "-f", "db/fixtures/import.sql",
-                 reject=reject)
+        # 競合した資料の有無や内容、SQL とその引数を端末に出さない。
+        options = () if reject else ("-v", "VERBOSITY=sqlstate")
+        try:
+            status = self.sql("", *options, "-v", "packet=" + validated.stdout.strip(), "-v", "web=" + uid(26),
+                              "-f", "db/fixtures/import.sql", reject=reject)
+        except CalledProcessError as error:
+            if error.returncode == 3 and (error.stderr or "").strip().endswith(("P0001", "23505", "23503")):
+                raise ComparisonDenied("比較の登録条件を確認できません。資料と許可を再確認してください。") from None
+            raise RuntimeError("比較の登録に失敗しました。") from None
+        if status == "denied":
+            raise ComparisonDenied("閲覧許可を確認できないため、比較の登録を中止しました。")
 
-    def prepare(self, before_sales):
+    def prepare(self, before_sales, *, seed_sales=True):
         for migration in sorted(Path("db/migrations").glob("*.sql")):
             if migration.name == "0005_sales.sql":
                 self.sql("", "-v", "business=" + SCOPE["business_id"], "-v", "other=" + OTHER,
@@ -84,7 +97,8 @@ class Lab:
         self.sql("", "-f", "db/fixtures/outcomes.sql")
         self.sql("INSERT INTO strait_lab.record_grants SELECT grant_id FROM strait.work_grants "
                  "WHERE actor_id=:'web' AND entry='web' AND operation='read_work';", "-v", "web=" + uid(26))
-        self.ingest(packet())
+        if seed_sales:
+            self.ingest(packet())
 
     @contextmanager
     def http(self):
@@ -137,7 +151,7 @@ def empty_cluster(binaries):
 
 
 @contextmanager
-def laboratory(binaries, before_sales=None):
+def laboratory(binaries, before_sales=None, *, seed_sales=True):
     with empty_cluster(binaries) as lab:
-        lab.prepare(before_sales)
+        lab.prepare(before_sales, seed_sales=seed_sales)
         yield lab

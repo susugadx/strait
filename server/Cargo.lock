@@ -2878,6 +2878,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "strait-discovery"
+version = "0.1.0"
+dependencies = [
+ "strait-contract",
+ "strait-policy",
+]
+
+[[package]]
 name = "strait-intake"
 version = "0.1.0"
 dependencies = [
@@ -2899,6 +2907,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "strait-contract",
+ "strait-discovery",
  "strait-intake",
  "strait-policy",
  "time",

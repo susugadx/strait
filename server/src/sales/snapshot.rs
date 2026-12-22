@@ -45,11 +45,16 @@ fn restore_draft(value: serde_json::Value) -> Result<DraftContent, ErrorCode> {
     serde_json::from_value(value).map_err(|_| Denied)
 }
 
-fn permitted(source: &Evidence) -> bool {
-    source.usage_terms.as_str() == "架空資料の比較用"
+pub(crate) fn permitted(source: &Evidence) -> bool {
+    source.published_at.is_none()
+        && source.period.is_none()
+        && source.usage_terms.as_str() == "架空資料の比較用"
         && matches!(
             source.locator.as_str(),
-            "https://blue.example.invalid/contact" | "https://green.example.invalid/contact"
+            "https://blue.example.invalid/contact"
+                | "https://green.example.invalid/contact"
+                | "https://blue.example.invalid/registry"
+                | "https://green.example.invalid/registry"
         )
 }
 
