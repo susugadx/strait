@@ -43,6 +43,8 @@ git check-ignore -v -- .env.local data/sample.csv secrets/example.key backups/te
 
 [採算と工数](docs/profit.md)の変更では、売上と入金、訂正と遅着、未入力と実測ゼロを区別する。同じ金額を経路に配分する前後の合計と、時間当たり粗利の分子と分母に含めた案件を照合する。
 
+[仕事内の検索](docs/ranking.md)を変更したら、[必要な原文を拾う試験](docs/search-quality.md)も実行する。撤回済みの資料と旧版を順位計算前に除き、埋め込みの停止・版違い、同点の候補、原文の引用位置を照合する。SQL は専用の空の試験 DB でだけ確認する。
+
 [日次分析](docs/analysis.md)を変更したら、Python 3.12 で `analysis` に移動し `python3.12 -B -m unittest discover -s tests -v` を実行する。発行後の訂正を訓練入力に混ぜず、基準と候補を同じ実測日で評価する。
 
 [単価 CSV](docs/unit-export.md)では、最新の資料と保存時の資料を区別し、出力した各列と同じ仕事の専用 MCP 応答を照合する。表示後の訂正、資料切替と撤回による中止も検査する。
