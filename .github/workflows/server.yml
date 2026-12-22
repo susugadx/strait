@@ -72,6 +72,7 @@ jobs:
           python3 -B tests/local/sales.py server/target/debug
           python3 -B tests/local/selection.py server/target/debug
           python3 -B tests/local/discover.py server/target/debug
+          python3 -B tests/local/directory.py server/target/debug
           python3 -B tests/local/folio.py server/target/debug
           python3 -B tests/local/unit_cost.py server/target/debug
           python3 -B tests/local/intake_store.py

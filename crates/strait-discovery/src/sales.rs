@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use strait_contract::{Candidate, Id, ResearchTarget, Text};
 use strait_policy::{Grant, Purpose, Session, WorkScope};
 
-use crate::{DiscoveryError, Registration, discover};
+use crate::{Discovery, DiscoveryError, Registration, discover};
 
 /// 営業の閲覧許可で登録資料を照合し、初回の比較候補を作る。
 /// 呼び出し元は比較に使う登録版を選び、登録 ID から営業の宛先 ID を割り当てる。
@@ -20,12 +20,20 @@ pub fn compare(
         return Err(DiscoveryError::Denied);
     }
     let discovery = discover(session, scope, current_read, target, registrations, &[])?;
+    candidates_from_discovery(&discovery, target, candidate_ids)
+}
+
+pub(crate) fn candidates_from_discovery(
+    discovery: &Discovery,
+    target: &ResearchTarget,
+    candidate_ids: &HashMap<Id, Id>,
+) -> Result<Vec<Candidate>, DiscoveryError> {
     let mut assigned_ids = HashSet::with_capacity(discovery.candidates.len());
     discovery
         .candidates
-        .into_iter()
+        .iter()
         .map(|candidate| {
-            let record = candidate.registration;
+            let record = &candidate.registration;
             let candidate_id = candidate_ids
                 .get(&record.candidate_id)
                 .copied()
@@ -35,17 +43,17 @@ pub fn compare(
             }
             Ok(Candidate {
                 candidate_id,
-                name: record.name,
+                name: record.name.clone(),
                 region: Some(target.region.clone()),
                 industry: Some(target.industry.clone()),
                 in_comparison: true,
                 checked_at: record.evidence.acquired_at,
-                proposal_basis: record.excerpt,
+                proposal_basis: record.excerpt.clone(),
                 unverified: ["公式サイト", "現在の営業状況", "発注意向"]
                     .into_iter()
                     .map(|item| Text::try_from(item.to_owned()).expect("未確認の項目名"))
                     .collect(),
-                evidence: vec![record.evidence],
+                evidence: vec![record.evidence.clone()],
             })
         })
         .collect()

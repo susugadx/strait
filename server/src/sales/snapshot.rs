@@ -49,13 +49,17 @@ pub(crate) fn permitted(source: &Evidence) -> bool {
     source.published_at.is_none()
         && source.period.is_none()
         && source.usage_terms.as_str() == "架空資料の比較用"
-        && matches!(
-            source.locator.as_str(),
-            "https://blue.example.invalid/contact"
-                | "https://green.example.invalid/contact"
-                | "https://blue.example.invalid/registry"
-                | "https://green.example.invalid/registry"
-        )
+        && permitted_locator(source.locator.as_str())
+}
+
+pub(crate) fn permitted_locator(locator: &str) -> bool {
+    matches!(
+        locator,
+        "https://blue.example.invalid/contact"
+            | "https://green.example.invalid/contact"
+            | "https://blue.example.invalid/registry"
+            | "https://green.example.invalid/registry"
+    )
 }
 
 fn citations<'a>(
