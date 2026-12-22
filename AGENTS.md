@@ -73,6 +73,8 @@ git check-ignore -v -- .env.local data/sample.csv secrets/example.key backups/te
 
 [施策結果の入力画面](docs/web.md#実施した施策の結果を残す)では、同じ施策の実施版、応答消失時の再送、改訂した原稿への切替、未取得から確定ゼロへの訂正と、追記だけを取り消した場合の表示も確認する。
 
+[期間目標との照合](docs/outcome-review.md)では、実施した版の観測と別の観測を区別し、訂正後にも当時の判定・出典を専用 MCP からの再読取で確認する。
+
 [施策の結果](docs/outcomes.md)では [DB 受付](docs/outcome-store.md)、HTTP、専用 MCP、[復元演習](docs/recovery.md)を使う。実施だけでは観測を作らず、未取得と確定ゼロを区別し、訂正元の施策と資料版をたどれることを確認する。閲覧、判断の追記、結果の追記を別々に取り消して再送を試す。
 
 [集客・報告の施策](docs/actions.md)を変更したら、専用の [DB 受付](docs/action-store.md)、HTTP と専用 MCP を検査する。閲覧と追記の許可を分け、追記だけの撤回、許可の再発行、保留から実施・見送りに進んだ後の再送、改訂後も当時の版を読めることを確認する。

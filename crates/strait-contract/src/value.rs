@@ -132,7 +132,9 @@ impl TryFrom<String> for Timestamp {
                 .take_while(u8::is_ascii_digit)
                 .count()
                 > 6;
-        if value.as_bytes().get(17..19) == Some(b"60")
+        // 日付と時刻の区切りは、期間目標の照合でも解釈できる表記に限る。
+        if !matches!(value.as_bytes().get(10), Some(b'T' | b't' | b' '))
+            || value.as_bytes().get(17..19) == Some(b"60")
             || value.ends_with("-00:00")
             || fraction_too_long
         {
