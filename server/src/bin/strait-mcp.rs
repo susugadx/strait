@@ -85,10 +85,28 @@ struct SaveDraftArgs<'a> {
     draft: &'a RawValue,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecordContactArgs<'a> {
+    #[serde(borrow)]
+    scope: &'a RawValue,
+    #[serde(borrow)]
+    request_id: &'a RawValue,
+    #[serde(borrow)]
+    artifact_id: &'a RawValue,
+    #[serde(borrow)]
+    revision: &'a RawValue,
+    #[serde(borrow)]
+    kind: &'a RawValue,
+    #[serde(borrow)]
+    note: &'a RawValue,
+}
+
 #[derive(Clone, Copy)]
 enum Tool {
     ReadWork,
     SaveDraft,
+    RecordContact,
 }
 
 #[derive(PartialEq)]
@@ -351,11 +369,34 @@ fn save_draft_schema(scope: &Value, id: &Value) -> Value {
     schema
 }
 
+fn record_contact_schema(scope: &Value, id: &Value) -> Value {
+    let mut scope = scope.clone();
+    scope["properties"]["purpose"] = json!({"const": "sales"});
+    required_object([
+        ("scope", scope),
+        ("request_id", id.clone()),
+        ("artifact_id", id.clone()),
+        (
+            "revision",
+            json!({"type": "integer", "minimum": 1, "maximum": i32::MAX}),
+        ),
+        (
+            "kind",
+            json!({"type": "string", "enum": ["contacted", "no_reply", "replied", "lost"]}),
+        ),
+        (
+            "note",
+            json!({"type": "string", "maxLength": 2000, "not": {"pattern": r"\u0000"}}),
+        ),
+    ])
+}
+
 impl Tool {
     fn name(self) -> &'static str {
         match self {
             Self::ReadWork => "read_work",
             Self::SaveDraft => "save_draft",
+            Self::RecordContact => "record_contact",
         }
     }
 
@@ -370,6 +411,11 @@ impl Tool {
                 "明示的に許可された仕事の下書きを作成・改訂する。保存した成果物 ID と版を返す。",
                 false,
                 save_draft_schema(scope, id),
+            ),
+            Self::RecordContact => (
+                "保存済みの営業提案の版に、手元で確認した接触結果を追記する。実際の送信は行わない。",
+                false,
+                record_contact_schema(scope, id),
             ),
         };
         json!({
@@ -404,12 +450,31 @@ impl Tool {
                     args.draft.get()
                 ))
             }
+            Self::RecordContact => {
+                let args = decode_object::<RecordContactArgs<'_>>(arguments)?;
+                decode_object::<WorkScope>(args.scope)?;
+                Some(format!(
+                    r#"{{"operation":"{}","scope":{},"request_id":{},"artifact_id":{},"revision":{},"kind":{},"note":{}}}"#,
+                    self.name(),
+                    args.scope.get(),
+                    args.request_id.get(),
+                    args.artifact_id.get(),
+                    args.revision.get(),
+                    args.kind.get(),
+                    args.note.get()
+                ))
+            }
         }
     }
 
     async fn call(self, arguments: Option<&RawValue>) -> Value {
         let response = match arguments.and_then(|args| self.input(args)) {
-            Some(input) => strait_server::execute_work(Entry::Mcp, input.as_bytes()).await,
+            Some(input) => match self {
+                Self::ReadWork | Self::SaveDraft => {
+                    strait_server::execute_work(Entry::Mcp, input.as_bytes()).await
+                }
+                Self::RecordContact => strait_server::mcp_record_contact(input.as_bytes()).await,
+            },
             None => json!(Response::Error {
                 code: ErrorCode::InvalidInput,
             }),
@@ -427,10 +492,14 @@ async fn run() -> io::Result<()> {
     let mut session = Session {
         phase: Phase::Start,
         next_tool_call: Instant::now(),
-        tools: if strait_server::mcp_save_enabled() {
-            &[Tool::ReadWork, Tool::SaveDraft]
-        } else {
-            &[Tool::ReadWork]
+        tools: match (
+            strait_server::mcp_save_enabled(),
+            strait_server::mcp_record_enabled(),
+        ) {
+            (false, false) => &[Tool::ReadWork],
+            (true, false) => &[Tool::ReadWork, Tool::SaveDraft],
+            (false, true) => &[Tool::ReadWork, Tool::RecordContact],
+            (true, true) => &[Tool::ReadWork, Tool::SaveDraft, Tool::RecordContact],
         },
     };
     let mut frame = Vec::new();

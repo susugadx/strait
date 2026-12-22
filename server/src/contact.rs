@@ -67,7 +67,15 @@ pub(super) async fn execute(ctx: &Context, input: &[u8]) -> Result<Value, ErrorC
     }
     let mut client = connect().await?;
     let tx = client.transaction().await.map_err(|_| Unavailable)?;
-    if !check_read(&tx, ctx).await? {
+    let allowed = match ctx.session.entry {
+        Entry::Web => check_read(&tx, ctx).await?,
+        Entry::Mcp if ctx.may_record_contact && matches!(action, Action::RecordContact { .. }) => {
+            // 同じ取引で発行番号を保持し、追記関数でその接続の追加許可を検査する。
+            access::authorized(&tx, ctx, ctx.scope, Operation::ReadWork).await?
+        }
+        _ => false,
+    };
+    if !allowed {
         tx.commit().await.map_err(|_| Unavailable)?;
         return Err(Denied);
     }
@@ -100,6 +108,11 @@ pub(super) async fn execute(ctx: &Context, input: &[u8]) -> Result<Value, ErrorC
         if recorded.is_none() {
             tx.commit().await.map_err(|_| Unavailable)?;
             return Err(Denied);
+        }
+        if ctx.session.entry == Entry::Mcp {
+            // 結果の追記で、他の版を含む接触履歴を接続先に渡さない。
+            tx.commit().await.map_err(|_| Unavailable)?;
+            return Ok(json!({"status":"ok","result":{"recorded":true}}));
         }
     }
     // 再送のときも、表示を古い履歴で上書きしないよう最新まで返す。
