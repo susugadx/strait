@@ -63,6 +63,8 @@ python3 -B tests/browser/demo.py server/target/debug
 3. 端末で `1` を入力して訂正例を取り込み、画面の「最新を読み込む」を押す。比較中の同名の候補と、下書きが引用している保存時の候補を区別する。
 4. 保存した版を開き、架空の接触結果を記録する。連絡文の保存だけでは未送信のまま。返信未確認、確認済みの無返信、失注を混同しない。
 
+[社内比較用の候補 CSV](sales.md#比較候補を-csv-に保存する)は、現在の絞り込みから保存する。保存ボタンを押した後でも、閲覧の再確認中に選択や絞り込みを変えたり、パネルを閉じたりすると保存を中止する。
+
 ### 会社を登録する前に探す
 
 ```sh
@@ -116,6 +118,7 @@ python3 -B tests/browser/research.py server/target/debug
 python3 -B tests/browser/publications.py server/target/debug
 python3 -B tests/browser/manuscript.py server/target/debug
 python3 -B tests/browser/offer.py server/target/debug
+python3 -B tests/browser/candidate_export.py server/target/debug
 python3 -B tests/browser/actions.py server/target/debug
 python3 -B tests/browser/outcomes.py server/target/debug
 python3 -B tests/browser/exports.py server/target/debug

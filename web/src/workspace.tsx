@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { CandidateDownload } from './candidate-download.tsx';
 import { ResearchDesk } from './research-desk.tsx';
 import type { ReactNode } from 'react';
 import { useSubmission, type Connection } from './submission.tsx';
@@ -58,6 +59,7 @@ export function Workspace({ work, contacts, researchDemo, ...connection }: Conne
   const [offerStopped, setOfferStopped] = useState(false);
   const [overrides, setOverrides] = useState<Partial<ComparisonTarget>>({});
   const filter = { ...work.target, ...overrides };
+  const [csvStopped, setCsvStopped] = useState(false);
   const [selection, setSelection] = useState<Selection | undefined>(() => {
     const stored = work.drafts.find((draft) => isLatest(draft, work.drafts));
     const first = comparisonCandidates(work.candidates, work.target)[0];
@@ -159,6 +161,12 @@ export function Workspace({ work, contacts, researchDemo, ...connection }: Conne
               })}
               {candidates.length === 0 && <p className="empty">この条件に一致する候補はありません。</p>}
             </div>
+            {csvStopped && <p role="alert" className="notice error" data-testid="candidate-stopped">
+              閲覧許可または候補の情報を確認できなかったため、CSVの保存を中止しました。最新の表示を確認してください。
+            </p>}
+            {!frozen && candidates.length > 0 && <CandidateDownload key={JSON.stringify([editorKey, filter.region, filter.industry])}
+              work={work} filter={filter} token={connection.token} onCheck={() => setCsvStopped(false)}
+              onMismatch={async () => { setCsvStopped(true); await refresh(); }} />}
           </section>
 
           {researchDemo && <ResearchDesk work={work} token={connection.token} frozen={frozen} onDenied={() => void refresh()} />}

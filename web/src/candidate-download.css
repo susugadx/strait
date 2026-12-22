@@ -1,0 +1,66 @@
+.candidate-download {
+  min-width: 0;
+  margin-top: 12px;
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.candidate-download-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  margin-top: 8px;
+  padding: 11px;
+  border: 1px solid var(--rule);
+  border-radius: 9px;
+  background: #f5f8fd;
+}
+
+.candidate-download-controls label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  color: var(--navy);
+  font-weight: 680;
+}
+
+.candidate-recipients {
+  margin: 0;
+  padding: 0 12px;
+  list-style: none;
+  background: #fff;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+
+.candidate-recipients li { padding: 10px 0; }
+.candidate-recipients li + li { border-top: 1px solid var(--rule); }
+.candidate-recipients strong { color: var(--navy); font-size: 15px; }
+.candidate-recipients span { display: inline-block; margin-left: 8px; font-variant-numeric: tabular-nums; }
+.candidate-recipients .candidate-source { margin-top: 3px; color: var(--navy); }
+.candidate-download-controls summary { padding: 6px 0; cursor: pointer; color: var(--navy); font-weight: 650; }
+
+.candidate-download-controls pre {
+  max-height: 13rem;
+  overflow: auto;
+  padding: 8px;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--navy);
+  white-space: pre-wrap;
+}
+
+.candidate-download-action {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 9px;
+}
+
+@media (max-width: 760px) {
+  .candidate-download .button { min-height: 42px; }
+  .candidate-download select { font-size: 16px; }
+}
