@@ -1,4 +1,5 @@
 //! 手元の明細を受領する。集計の発行には追加の許可が必要になる。
+mod periods;
 mod publication;
 
 use crate::{
@@ -11,18 +12,19 @@ use strait_contract::{
     ErrorCode::{self, Conflict, Denied, InvalidInput, Unavailable},
     Id, Period, Purpose, WorkScope,
 };
-use strait_intake::{Current, Decision, Definition, Error, Intake, Metric, checkpoint};
+use strait_intake::{Current, Decision, Definition, Error, Intake, Metric, checkpoint, history};
 use strait_policy::{Entry, Operation};
 use tokio_postgres::error::SqlState;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Import<'a> {
-    operation: String,
+    #[serde(rename = "operation")]
+    _operation: String,
     #[serde(borrow)]
     scope: &'a RawValue,
     request_id: Id,
-    expected: String,
+    expected: Expected,
     // 行の重複キーや不正な値を捨てず、正常な行と一緒に判定する。
     #[serde(borrow)]
     file: &'a RawValue,
@@ -68,12 +70,50 @@ fn plan() -> Result<[Definition; 2], ErrorCode> {
     ])
 }
 
-fn expected_sources<'a>(sources: &'a [Id; 2], kind: &str) -> Result<&'a [Id], ErrorCode> {
-    match kind {
-        "both" => Ok(sources),
-        "cost" => Ok(&sources[..1]),
-        "receptions" => Ok(&sources[1..]),
-        _ => Err(InvalidInput),
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Expected {
+    Report(String),
+    History(Vec<Id>),
+}
+
+// 許可が選んだ定義の中から、今回届くはずの出典だけを対象にする。
+// 実際に届いた行から期待件数を推測すると、欠落を見逃してしまう。
+struct Selection {
+    all: Vec<Definition>,
+    expected: Vec<Definition>,
+}
+
+impl Selection {
+    fn new(history_only: bool, expected: &Expected) -> Result<Self, ErrorCode> {
+        match (history_only, expected) {
+            (false, Expected::Report(kind)) => {
+                let all = plan()?;
+                let expected = match kind.as_str() {
+                    "both" => all.to_vec(),
+                    "cost" => vec![all[0]],
+                    "receptions" => vec![all[1]],
+                    _ => return Err(InvalidInput),
+                };
+                Ok(Self {
+                    all: all.to_vec(),
+                    expected,
+                })
+            }
+            (true, Expected::History(ids)) => {
+                let all = periods::plan()?;
+                let expected: Vec<_> = all
+                    .iter()
+                    .copied()
+                    .filter(|d| ids.contains(&d.source_id))
+                    .collect();
+                if ids.is_empty() || !expected.iter().map(|d| d.source_id).eq(ids.iter().copied()) {
+                    return Err(InvalidInput);
+                }
+                Ok(Self { all, expected })
+            }
+            _ => Err(Denied),
+        }
     }
 }
 
@@ -102,15 +142,16 @@ fn checked_replay(
     data: &Import<'_>,
     generation: i64,
     stored: Value,
+    selection: &Selection,
 ) -> Result<Value, ErrorCode> {
     // 新たに取込を実行せず、要求から分かる範囲と保存時の出力形式を照合する。
-    let sources = plan()?.map(|d| d.source_id);
-    let expected = expected_sources(&sources, &data.expected).map_err(|_| Unavailable)?;
+    let sources: Vec<_> = selection.all.iter().map(|d| d.source_id).collect();
+    let expected: Vec<_> = selection.expected.iter().map(|d| d.source_id).collect();
     let decisions = Decisions::deserialize(&stored["result"]).map_err(|_| Unavailable)?;
     if !strait_intake::matches_file(
         scope,
         data.file.get().as_bytes(),
-        expected,
+        &expected,
         decisions.rows.len(),
         &decisions.absent,
     ) || !in_order(&decisions.absent, &decisions.held)
@@ -126,30 +167,41 @@ fn checked_replay(
     Ok(verified)
 }
 
+fn restore(
+    scope: WorkScope,
+    definitions: &[Definition],
+    generation: i64,
+    saved: Option<&[u8]>,
+) -> Result<Intake, ErrorCode> {
+    match (generation, saved) {
+        (0, None) => Intake::new(scope, definitions),
+        (1.., Some(bytes)) => checkpoint::restore(scope, definitions, bytes),
+        _ => return Err(Unavailable),
+    }
+    .map_err(|_| Unavailable)
+}
+
 fn receive(
     scope: WorkScope,
     data: &Import<'_>,
     generation: i64,
     saved: Option<&[u8]>,
+    selection: &Selection,
 ) -> Result<(Intake, Value), ErrorCode> {
-    let definitions = plan()?;
-    let sources = definitions.map(|d| d.source_id);
-    let expected = expected_sources(&sources, &data.expected)?;
-    let mut intake = match (generation, saved) {
-        (0, None) => Intake::new(scope, &definitions),
-        (1.., Some(bytes)) => checkpoint::restore(scope, &definitions, bytes),
-        _ => return Err(Unavailable),
-    }
-    .map_err(|_| Unavailable)?;
-    let receipt = intake
-        .import(scope, expected, data.file.get().as_bytes())
-        .map_err(|e| match e {
-            Error::Scope => Denied,
-            Error::Format | Error::Limit => InvalidInput,
-            Error::Plan | Error::Citation => Unavailable,
-        })?;
+    let mut intake = restore(scope, &selection.all, generation, saved)?;
+    let receipt = history::import(
+        &mut intake,
+        scope,
+        &selection.expected,
+        data.file.get().as_bytes(),
+    )
+    .map_err(|e| match e {
+        Error::Scope => Denied,
+        Error::Format | Error::Limit => InvalidInput,
+        Error::Plan | Error::Citation => Unavailable,
+    })?;
     let mut held = Vec::new();
-    for id in sources {
+    for id in selection.all.iter().map(|d| d.source_id) {
         if let Current::Held { .. } = intake.current(scope, id).map_err(|_| Unavailable)? {
             held.push(id);
         }
@@ -176,22 +228,42 @@ fn db_error(error: tokio_postgres::Error) -> ErrorCode {
     }
 }
 
-pub(super) async fn execute(ctx: &Context, input: &[u8]) -> Result<Value, ErrorCode> {
-    let data: Import<'_> = object(std::str::from_utf8(input).map_err(|_| InvalidInput)?)?;
-    if data.operation != "import_details" {
-        return Err(InvalidInput);
+fn grant_error(error: tokio_postgres::Error) -> ErrorCode {
+    match error.code() {
+        // 閲覧だけを許した既存の例では取込用の関数自体を導入しない。
+        Some(&SqlState::UNDEFINED_FUNCTION)
+        | Some(&SqlState::INVALID_SCHEMA_NAME)
+        | Some(&SqlState::INSUFFICIENT_PRIVILEGE) => Denied,
+        _ => db_error(error),
     }
-    let scope: WorkScope = object(data.scope.get())?;
+}
+
+pub(super) async fn execute(ctx: &Context, input: &[u8]) -> Result<Value, ErrorCode> {
+    #[derive(Deserialize)]
+    struct OperationName {
+        operation: String,
+    }
+    let text = std::str::from_utf8(input).map_err(|_| InvalidInput)?;
+    let (scope, import) = match object::<OperationName>(text)?.operation.as_str() {
+        "read_history" => (periods::read_scope(text)?, None),
+        "import_details" => {
+            let data: Import<'_> = object(text)?;
+            let scope: WorkScope = object(data.scope.get())?;
+            (scope, Some(data))
+        }
+        _ => return Err(InvalidInput),
+    };
     if ctx.session.entry != Entry::Web
         || ctx.scope.purpose != Purpose::ClientOperations
         || scope != ctx.scope
     {
         return Err(Denied);
     }
-    // 受付履歴や復元状態を読む前に、要求と明細それぞれの仕事を照合する。
-    let file: FileTarget<'_> = object(data.file.get())?;
-    if object::<WorkScope>(file.scope.get())? != scope {
-        return Err(Denied);
+    if let Some(data) = &import {
+        let file: FileTarget<'_> = object(data.file.get())?;
+        if object::<WorkScope>(file.scope.get())? != scope {
+            return Err(Denied);
+        }
     }
     let mut client = connect().await?;
     let tx = client.transaction().await.map_err(|_| Unavailable)?;
@@ -199,21 +271,20 @@ pub(super) async fn execute(ctx: &Context, input: &[u8]) -> Result<Value, ErrorC
         tx.commit().await.map_err(|_| Unavailable)?;
         return Err(Denied);
     }
+    let Some(data) = import else {
+        let result = periods::read(&tx, scope).await?;
+        tx.commit().await.map_err(db_error)?;
+        return Ok(result);
+    };
     let request = uuid(data.request_id);
     let fingerprint = crate::intake_fingerprint(input);
     let Some(row) = tx
         .query_opt(
-            "SELECT generation, checkpoint, replay FROM strait_lab.intake_begin($1,$2)",
+            "SELECT generation, checkpoint, replay, history_only FROM strait_lab.intake_begin($1,$2)",
             &[&request, &fingerprint.as_slice()],
         )
         .await
-        .map_err(|error| match error.code() {
-            // 閲覧だけを許した既存の例では、取込用の関数自体を導入しない。
-            Some(&SqlState::UNDEFINED_FUNCTION)
-            | Some(&SqlState::INVALID_SCHEMA_NAME)
-            | Some(&SqlState::INSUFFICIENT_PRIVILEGE) => Denied,
-            _ => db_error(error),
-        })?
+        .map_err(grant_error)?
     else {
         tx.commit().await.map_err(|_| Unavailable)?;
         return Err(Denied);
@@ -221,25 +292,28 @@ pub(super) async fn execute(ctx: &Context, input: &[u8]) -> Result<Value, ErrorC
     let generation: i64 = row.try_get(0).map_err(db_error)?;
     let saved: Option<&[u8]> = row.try_get(1).map_err(db_error)?;
     let replay: Option<Value> = row.try_get(2).map_err(db_error)?;
+    let history_only: bool = row.try_get(3).map_err(db_error)?;
+    // 報告用の新規受付だけ、出典の判定より先に発行許可を照合する。
+    // 再送は保存済みの応答を返すだけで、履歴用の取込と同じく発行しない。
+    let publish = replay.is_none() && !history_only && publication::ready(&tx).await?;
+    let selection = Selection::new(history_only, &data.expected)?;
     // 同じ要求には、このサーバーが初回に確定した応答だけを返す。
     // 再取込すると、後の要求で生じた保留を誤って解除し得る。
     if let Some(response) = replay {
         if saved.is_some() || generation <= 0 {
             return Err(Unavailable);
         }
-        let response = checked_replay(scope, &data, generation, response)?;
+        let response = checked_replay(scope, &data, generation, response, &selection)?;
         tx.commit().await.map_err(|_| Unavailable)?;
         return Ok(response);
     }
-    // 再送は発行しない。新規取込だけ、明細の復元・判定に先立って発行許可を確保する。
-    let publish = publication::ready(&tx).await?;
-    let (mut intake, response) = receive(ctx.scope, &data, generation, saved)?;
+    let (mut intake, response) = receive(ctx.scope, &data, generation, saved, &selection)?;
     let change = if publish {
         Some(publication::prepare(&tx, ctx.scope, &mut intake).await?)
     } else {
         None
     };
-    let bytes = checkpoint::save(&intake, ctx.scope, &plan()?).map_err(|_| Unavailable)?;
+    let bytes = checkpoint::save(&intake, ctx.scope, &selection.all).map_err(|_| Unavailable)?;
     let committed: Option<i64> = tx
         .query_one(
             "SELECT strait_lab.intake_commit($1,$2,$3,$4,$5)",

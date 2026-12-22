@@ -19,7 +19,7 @@ CREATE FUNCTION lock_publication_grant() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, strait_lab, pg_temp AS $$
 BEGIN
     PERFORM FROM intake_grants i
-        WHERE (i.grant_id,i.permission_id)=(NEW.grant_id,NEW.permission_id)
+        WHERE (i.grant_id,i.permission_id)=(NEW.grant_id,NEW.permission_id) AND NOT i.history_only
         FOR NO KEY UPDATE;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'unknown intake permission' USING ERRCODE='23503';

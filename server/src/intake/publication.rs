@@ -44,7 +44,7 @@ impl Change {
 }
 
 // 欠番が埋まった時には中間版も出典の履歴になる。未取得・欠測・補完を実測に変えない。
-fn detail(entry: Entry) -> Value {
+pub(super) fn detail(entry: Entry) -> Value {
     let observation = match entry.observation {
         Observation::Measured { value, finality } => {
             json!({"state":"measured","value":value.to_string(),"finality":finality})
