@@ -658,6 +658,8 @@ fn period_has_explicit_consistent_offsets_and_nonempty_bounds() {
     for (field, bad) in [
         ("start_at", "2026-12-01T00:00:00"),
         ("start_at", "2026-11-31T00:00:00+09:00"),
+        ("start_at", "2026-12-01X00:00:00+09:00"),
+        ("start_at", "2026-12-01\t00:00:00+09:00"),
         ("start_at", "2026-12-01T00:00:60+09:00"),
         ("start_at", "2026-12-01T00:00:00.1234567891+09:00"),
         ("start_at", "2026-12-01T00:00:00+08:00"),
@@ -675,11 +677,17 @@ fn period_has_explicit_consistent_offsets_and_nonempty_bounds() {
         "start_at":"2026-12-31T23:00:00Z","end_at":"2027-01-01T00:00:00Z","time_zone":"+00:00"
     });
     let utc = request(&body.to_string());
-    body["period"]["start_at"] = json!("2026-12-31T23:00:00+00:00");
-    assert_eq!(
-        request(&body.to_string()).classify_submission(Some(&utc)),
-        Some(Submission::Replay)
-    );
+    for start in [
+        "2026-12-31T23:00:00+00:00",
+        "2026-12-31t23:00:00z",
+        "2026-12-31 23:00:00Z",
+    ] {
+        body["period"]["start_at"] = json!(start);
+        assert_eq!(
+            request(&body.to_string()).classify_submission(Some(&utc)),
+            Some(Submission::Replay)
+        );
+    }
 }
 
 #[test]

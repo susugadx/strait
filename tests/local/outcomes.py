@@ -95,6 +95,7 @@ def rejected_inputs(lab, first, pending):
 
     period = first["period"]
     for change in ({"time_zone": "+08:00"}, {"start_at": period["end_at"]},
+                   {"start_at": period["start_at"].replace("T", "X")},
                    {"start_at": "0001-01-01T00:00:00+09:00"}):
         assert lab.post("outcome", {**first, "period": {**period, **change}}) == INVALID, change
     for change in ({"expected_revision": -1}, {"observation_status": "observed"},
