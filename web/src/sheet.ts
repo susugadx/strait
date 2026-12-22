@@ -79,7 +79,7 @@ export interface SheetWork {
   memos: Memo[];
   scope: Scope<SheetPurpose>;
   objective: string;
-  latest: References;
+  latest: References | null;
   drafts: SheetVersion[];
 }
 
@@ -148,9 +148,10 @@ export function resolveSheet(work: SheetWork, selection: Selection, edit?: Edit)
   const article = derived && work.drafts.find(item => sameVersion(item, derived.article));
   const kind = saved ? kindOf(saved.draft) : derived?.kind ?? (work.scope.purpose === 'acquisition' ? 'article' : 'report');
   const original = saved?.references ?? article?.references;
-  let references: References | undefined = original ?? work.latest;
-  if (edit && !sameSources(edit.refs, references.evidence)) {
-    references = sameSources(edit.refs, work.latest.evidence) ? work.latest : selectMemos(work, edit.refs);
+  const latest = work.latest ?? undefined;
+  let references = original ?? latest;
+  if (edit && !(references && sameSources(edit.refs, references.evidence))) {
+    references = latest && sameSources(edit.refs, latest.evidence) ? latest : selectMemos(work, edit.refs);
   }
   const available = selection === 'new' || (('artifact_id' in selection ? !!saved : true) && (!derived || !!article));
   // 版が見つからない選択を、新規作成で使う最新資料に置き換えない。

@@ -17,7 +17,10 @@ def main():
     parser.add_argument("purpose", nargs="?", choices=("sales", "acquisition", "client_operations"), default="sales")
     parser.add_argument("--research", action="store_true", help="営業の追加調査の受付と内部確認を試す")
     parser.add_argument("--outcomes", action="store_true", help="集客・報告で実施後の結果の追記を試す")
+    parser.add_argument("--intake", action="store_true", help="顧客報告に架空明細を取り込んで単価を確認する")
     args = parser.parse_args()
+    if args.intake and (args.purpose != "client_operations" or args.research or args.outcomes):
+        parser.error("--intake は顧客運用の架空例だけで単独で使えます。")
     if args.outcomes and args.purpose == "sales":
         parser.error("--outcomes は自社集客か顧客運用の架空例だけで使えます。")
     if args.research and args.purpose != "sales":
@@ -28,6 +31,10 @@ def main():
                ("index.html", "assets/app.js", "assets/app.css")):
         raise SystemExit("先に web/ で npm run build を実行してください。")
     with laboratory(args.binaries) as lab:
+        if args.intake:
+            from intake_demo import interact as interact_intake
+
+            return interact_intake(lab)
         scope = None if args.purpose == "sales" else configure(lab, args.purpose)
         if scope is not None:
             allow_actions(lab, scope)

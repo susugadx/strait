@@ -77,4 +77,12 @@ cargo build --locked --manifest-path server/Cargo.toml --bins
 python3 -B tests/local/intake.py server/target/debug
 ```
 
-初回受領、訂正、保留後の再送と再取込、権限の撤回を確かめる。受領によって単価の再計算、引用の登録、保存済み報告や `read_work` への反映は行わない。ブラウザー画面や実データの取得も対象外。
+受領だけの仕事で初回受領、訂正、保留後の再送と再取込、権限の撤回を確かめる。この場合、単価や報告の資料は変わらない。
+
+[発行](publication-store.md)も許可した仕事では、新しい受付と同時に後期の比較資料を更新する。実際の見え方は[対話デモ](intake-demo.md)で確認できる。受領した明細の欠番、矛盾、後着、応答消失と再送を HTTP と専用 MCP で照合するには次を実行する。
+
+```sh
+python3 -B tests/local/published.py server/target/debug
+```
+
+明細取込の要求と応答は受領だけの場合と共通。受付結果から直接、最新の比較を判断せず、[報告の再読](folio.md)で確かめる。

@@ -185,10 +185,18 @@ function readActions(result: Record<string, unknown>, saved: Map<string, SheetVe
 export function parseSheet(scope: Scope<SheetPurpose>, result: Record<string, unknown>): SheetWork | undefined {
   const { objective, sources, drafts } = result;
   if (!text(objective) || !Array.isArray(sources) || !sources.every(object) || !Array.isArray(drafts)) return;
-  const latest = references(scope.purpose, sources.map(item => item.evidence), sources.map(item => item.content), result);
-  if (!latest) return;
+  let latest: References | null = null;
+  if ('current_status' in result) {
+    if (scope.purpose !== 'client_operations' || result.current_status !== 'waiting'
+      || sources.length !== 0 || result.comparison !== null || 'previous_sources' in result
+      || 'unit_cost' in result || 'unit_cost_sources' in result) return;
+  } else {
+    const current = references(scope.purpose, sources.map(item => item.evidence), sources.map(item => item.content), result);
+    if (!current) return;
+    latest = current;
+  }
   const memos: Memo[] = [];
-  if (scope.purpose === 'acquisition') {
+  if (scope.purpose === 'acquisition' && latest) {
     const previous = result.previous_sources === undefined ? [] : result.previous_sources;
     if (!Array.isArray(previous)) return;
     const current = new Map(latest.evidence.map(({ source }) => [source.source_id, source.revision]));
@@ -216,10 +224,12 @@ export function parseSheet(scope: Scope<SheetPurpose>, result: Record<string, un
     const parent = saved.get(editorKey(draft.article));
     if (!parent || !sameVersion(parent, draft.article) || !('kind' in parent.draft) || parent.draft.kind !== 'article') return;
   }
-  if (latest.comparison && !consistentUnitCosts([latest, ...[...saved.values()].map(item => item.references)])) return;
+  const versions = [...saved.values()];
+  if (scope.purpose === 'client_operations' && !consistentUnitCosts([
+    ...(latest ? [latest] : []), ...versions.map(item => item.references),
+  ])) return;
   const canRecordAction = readActions(result, saved);
   if (canRecordAction === undefined) return;
-  const versions = [...saved.values()];
   // 旧応答は両欄がない。履歴や許可の片方だけが届いた場合は仕事を表示しない。
   const legacy = !('can_record_outcome' in result || 'outcomes' in result);
   const canRecordOutcome = legacy ? false : result.can_record_outcome;

@@ -15,6 +15,7 @@ use strait_contract::{
 use strait_policy::Operation;
 
 use snapshot::Snapshot;
+pub(super) use snapshot::report_basis;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

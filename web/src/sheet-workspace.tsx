@@ -63,7 +63,10 @@ function useReviewTime(work: SheetWork) {
 export function SheetWorkspace({ work, ...connection }: Connection & { work: SheetWork }) {
   const { activity } = connection;
   const acquisition = work.scope.purpose === 'acquisition';
+  const current = work.latest;
+  const waiting = current === null;
   const [selection, setSelection] = useState<Selection>(() => {
+    if (waiting) return 'new';
     const first = work.drafts.find(item => isLatest(item, work.drafts));
     return first ? versionRef(first) : 'new';
   });
@@ -81,8 +84,13 @@ export function SheetWorkspace({ work, ...connection }: Connection & { work: She
   const { saved, kind, article, original, available } = sheet;
   const archived = !!saved && !isLatest(saved, work.drafts);
   const refs = archived ? original : sheet.references;
-  const latest = !!refs && sameSources(sourceRefs(refs), work.latest.evidence);
+  const latest = !!refs && !!current && sameSources(sourceRefs(refs), current.evidence);
   const originalRefs = !!refs && !!original && sameSources(sourceRefs(refs), original.evidence);
+  // 保留中でも保存時の根拠は読める。編集中の引用や保存の可否は変えない。
+  const archivePreview = waiting && !refs && saved ? original : undefined;
+  const displayed = refs ?? archivePreview;
+  const viewingOriginal = originalRefs || !!archivePreview;
+  const canOpenNew = !waiting || !!edits.new;
   const { frozen, message, actionNotice, submit, refresh, clearNotice } = useSubmission(connection, version => {
     setEdits(all => ({ ...all, [key]: undefined }));
     actionEditor.close();
@@ -101,7 +109,7 @@ export function SheetWorkspace({ work, ...connection }: Connection & { work: She
   }
 
   function choose(next: Selection) {
-    if (frozen) return;
+    if (frozen || (!canOpenNew && next === 'new')) return;
     actionEditor.close();
     outcomeEditor.close();
     setSelection(next);
@@ -114,13 +122,12 @@ export function SheetWorkspace({ work, ...connection }: Connection & { work: She
   function update(text: Edit['text'], use?: References) {
     clearNotice();
     if (use) clearStopped();
-    setEdits(all => ({
-      ...all,
-      [key]: {
-        refs: use ? sourceRefs(use) : all[key]?.refs ?? sourceRefs(refs!),
-        text: { ...all[key]?.text, ...text },
-      },
-    }));
+    setEdits(all => {
+      const previous = all[key];
+      const selected = use ? sourceRefs(use) : previous?.refs ?? (refs && sourceRefs(refs));
+      if (!selected) return all;
+      return { ...all, [key]: { refs: selected, text: { ...previous?.text, ...text } } };
+    });
   }
 
   const selected = refs ? sourceRefs(refs) : [];
@@ -172,16 +179,22 @@ export function SheetWorkspace({ work, ...connection }: Connection & { work: She
             <div><h2 id="comparison-heading">{acquisition ? '相談メモ' : '前後の比較'}</h2>
               <p>{acquisition ? '選定の根拠と需要の仮説を分けて記録します。' : 'イベントと実際の受付件数を照合します。'}</p>
             </div>
-            {refs && <span className="pill">{originalRefs ? (saved ? '保存時の資料' : '元記事の資料') : latest ? '最新の資料' : '編集中の資料'}</span>}
+            {displayed && <span className="pill">{viewingOriginal ? (saved ? '保存時の資料' : '元記事の資料') : latest ? '最新の資料' : '編集中の資料'}</span>}
           </div>
-          {refs && <ReferenceDetails refs={refs} />}
-          {refs?.comparison && refs.unit_cost && (latest || originalRefs) &&
-            <UnitDownload key={JSON.stringify([work.scope, key, originalRefs, selected])}
-              work={work} version={originalRefs && saved ? versionRef(saved) : undefined}
+          {displayed && <ReferenceDetails refs={displayed} />}
+          {displayed?.comparison && displayed.unit_cost && (latest || viewingOriginal) &&
+            <UnitDownload key={JSON.stringify([work.scope, key, viewingOriginal, sourceRefs(displayed)])}
+              work={work} version={viewingOriginal && saved ? versionRef(saved) : undefined}
               token={connection.token} frozen={frozen} onCheck={clearStopped}
               onMismatch={() => stopExport('単価CSVの保存')} />}
-          {!available && <p className="archived">選んだ版の資料を確認できません。保存済みの一覧から選び直すか、新規作成に切り替えてください。</p>}
-          {available && !refs && <p className="archived">編集中の資料を確認できません。最新の資料を選び、入力した内容を確認してください。</p>}
+          {!available && <p className="archived">
+            選んだ版の資料を確認できません。保存済みの一覧から選び直してください。
+            {!waiting && '新規作成にも切り替えられます。'}
+          </p>}
+          {waiting && <p className="archived" role="status">
+            資料の確認が済むまで、最新の比較を保留しています。保存時の資料は保存済みの下書きから確認できます。
+          </p>}
+          {!waiting && available && !refs && <p className="archived">編集中の資料を確認できません。最新の資料を選び、入力した内容を確認してください。</p>}
           {canChoose && <details className="memo-picker">
             <summary>引用するメモを選ぶ</summary>
             <p>選んだ順に引用します。最低1件は残してください。</p>
@@ -204,14 +217,14 @@ export function SheetWorkspace({ work, ...connection }: Connection & { work: She
               </label>;
             })}
           </details>}
-          {available && !archived && !latest && <div className="reference-choice">
+          {current && available && !archived && !latest && <div className="reference-choice">
             <p>最新の資料に切り替えても入力中の文章は変わりません。</p>
-            <button className="button secondary" data-testid="apply-latest" disabled={frozen} onClick={() => update({}, work.latest)}>
+            <button className="button secondary" data-testid="apply-latest" disabled={frozen} onClick={() => update({}, current)}>
               最新の資料を反映
             </button>
           </div>}
           {available && !archived && original && !originalRefs && <div className="reference-choice">
-            <p>引用する資料を変更しました。保存前に本文を確認してください。</p>
+            <p>{waiting && !refs ? '保存時の資料を表示しています。編集中の引用は変更していません。' : '引用する資料を変更しました。保存前に本文を確認してください。'}</p>
             <button className="button secondary" disabled={frozen} onClick={() => update({}, original)}>
               {saved ? '保存時の資料に戻す' : '元記事の資料に戻す'}
             </button>
@@ -222,7 +235,9 @@ export function SheetWorkspace({ work, ...connection }: Connection & { work: She
           <div className="editor-heading">
             <span className="editor-icon" aria-hidden="true">↗</span>
             <div><h2 id="editor-heading">{kinds[kind]}の下書き</h2>
-              <p>{saved ? draftLabel(saved, work.drafts) : '新規作成'}{!archived && edit && ' · 未保存の入力あり'}</p>
+              <p>{saved ? draftLabel(saved, work.drafts) : waiting ? '新規作成は待機中' : '新規作成'}
+                {!archived && edit && ' · 未保存の入力あり'}
+              </p>
             </div>
             {saved && <span className="pill">{archived ? '以前の版' : '保存済み'} · 第 {saved.revision} 版</span>}
           </div>
@@ -250,7 +265,7 @@ export function SheetWorkspace({ work, ...connection }: Connection & { work: She
                 {fields[kind].map(field => {
                   const value = (!archived ? edit?.text[field] : undefined) ?? fieldText(field, saved?.draft);
                   return <label key={field}>{label(kind, field)}
-                    <textarea id={field} name={field} value={value} disabled={frozen} readOnly={archived}
+                    <textarea id={field} name={field} value={value} disabled={frozen} readOnly={archived || (waiting && !saved)}
                       rows={field === 'body' ? 6 : 2} aria-invalid={!archived && validation && !validText(value)}
                       onChange={event => update({ [field]: event.target.value })} />
                   </label>;
@@ -293,7 +308,7 @@ export function SheetWorkspace({ work, ...connection }: Connection & { work: She
                 </button>
               </li>)}
           </ul> : <p className="empty">保存した版はここから開き直せます。</p>}
-          <button className="button secondary" data-testid="new-draft" disabled={frozen} onClick={() => choose('new')}>
+          <button className="button secondary" data-testid="new-draft" disabled={frozen || !canOpenNew} onClick={() => choose('new')}>
             ＋ {acquisition ? '新しい記事' : '新しい報告'}{edits.new && '（編集中）'}
           </button>
           {saved && <ActionDesk saved={saved} work={work} editor={actionEditor} outcomeEditor={outcomeEditor} frozen={frozen} submit={submit}

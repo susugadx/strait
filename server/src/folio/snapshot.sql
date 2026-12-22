@@ -3,8 +3,18 @@ WITH inputs AS (
     SELECT r.* FROM strait.work_runs r
     WHERE r.business_id=$1 AND r.purpose=$2 AND r.work_id=$3
       AND NOT r.is_measurement AND r.input->>'kind'='editorial_sources'
+), status AS (
+    -- 発行の待機と解除には資料の変更を伴わないことがある。受付の世代順を使う。
+    SELECT input FROM strait.work_runs
+    WHERE business_id=$1 AND purpose=$2 AND work_id=$3 AND purpose='client_operations'
+      AND NOT is_measurement AND input->>'kind'='intake_status'
+    ORDER BY (input->>'generation')::bigint DESC LIMIT 1
 ), latest AS (
-    SELECT run_id FROM inputs ORDER BY recorded_at DESC,run_id DESC LIMIT 1
+    SELECT i.run_id,
+           CASE WHEN s.input IS NULL THEN false ELSE (s.input->>'waiting')::boolean END AS waiting
+    FROM inputs i LEFT JOIN status s ON true
+    WHERE s.input IS NULL OR i.run_id=(s.input->>'report_run_id')::uuid
+    ORDER BY i.recorded_at DESC,i.run_id DESC LIMIT 1
 ), materials AS (
     SELECT r.run_id, r.recorded_at, s.source_id, s.revision,
            jsonb_build_object(
@@ -38,7 +48,7 @@ WITH inputs AS (
     WHERE a.business_id=$1 AND a.purpose=$2 AND a.work_id=$3
       AND k.kind IN ('article','social','site','report')
 )
-SELECT w.objective,latest.run_id,
+SELECT w.objective,latest.run_id,latest.waiting,
        to_jsonb(ARRAY(SELECT jsonb_build_object('run_id',m.run_id,'newest',m.newest,'evidence',m.evidence,'content',m.content)
                       FROM materials m
                       ORDER BY m.recorded_at DESC,m.run_id DESC,m.period_start,m.source_id,m.revision)) AS materials,

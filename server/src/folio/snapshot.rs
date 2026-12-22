@@ -70,6 +70,7 @@ pub(super) struct Snapshot {
     purpose: Purpose,
     objective: Text,
     latest: Uuid,
+    waiting: bool,
     materials: Vec<Material>,
     saved: Vec<Saved>,
     can_record_action: bool,
@@ -97,6 +98,23 @@ fn valid_memo(source: &Material) -> bool {
     source.evidence.locator.as_str() == "架空の相談メモ"
         && source.evidence.period.is_none()
         && serde_json::from_value::<Text>(source.content.clone()).is_ok()
+}
+
+// 発行済みの最後の実行は、待機中も内容を検査してから次の集計の基点に使う。
+pub(crate) async fn report_basis(
+    tx: &Transaction<'_>,
+    scope: WorkScope,
+) -> Result<(report::Observation, report::Observation, Evidence), ErrorCode> {
+    let snapshot = Snapshot::load(tx, scope, None).await?;
+    let basis = snapshot.resolve_report(snapshot.latest, None)?;
+    let [before, after] = basis.sources.as_slice() else {
+        return Err(Denied);
+    };
+    Ok((
+        unit_cost::observation(before)?,
+        unit_cost::observation(after)?,
+        after.evidence.clone(),
+    ))
 }
 
 impl Snapshot {
@@ -153,6 +171,7 @@ impl Snapshot {
             purpose: scope.purpose,
             objective,
             latest: row.try_get("run_id").map_err(|_| Unavailable)?,
+            waiting: row.try_get("waiting").map_err(|_| Unavailable)?,
             materials,
             saved,
             can_record_action: row.try_get("can_record_action").map_err(|_| Unavailable)?,
@@ -260,7 +279,13 @@ impl Snapshot {
             "can_record_action":self.can_record_action,"actions":self.actions,
             "can_record_outcome":self.can_record_outcome,"outcomes":self.outcomes
         });
-        current.attach(&mut result);
+        if self.waiting {
+            result["current_status"] = json!("waiting");
+            result["sources"] = json!([]);
+            result["comparison"] = Value::Null;
+        } else {
+            current.attach(&mut result);
+        }
         if self.purpose == Purpose::Acquisition {
             // 引用可能な旧版は今回の資料組だけから選ぶ。別の実行の履歴は混ぜない。
             let previous: Vec<_> = self
