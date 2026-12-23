@@ -52,7 +52,9 @@ impl Access<'_> {
             Operation::RequestResearch,
             self.grant,
         )?;
-        if self.request != request || !versions.iter().all(|v| self.versions.contains(v)) {
+        // 許可はこの照合で取得した版だけを使い、再開をまたいで保持しない。
+        let allowed: std::collections::HashSet<_> = self.versions.iter().copied().collect();
+        if self.request != request || !versions.iter().all(|v| allowed.contains(v)) {
             return Err(Denied);
         }
         Ok(())

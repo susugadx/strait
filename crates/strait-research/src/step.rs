@@ -104,8 +104,7 @@ impl Run {
             self.state = State::Paused(Stop::Limit);
             return Ok(None);
         }
-        let pending = self.evidence.missing(&self.request, &self.versions);
-        let command = match pending.into_iter().next() {
+        let command = match self.evidence.pending(&self.versions).next() {
             Some(next) => Command::Check(next),
             None => Command::Summarize {
                 model: self.model.clone(),
@@ -237,13 +236,14 @@ impl Run {
         result: Result<Receipt, Interrupted>,
     ) -> Result<State, Denied> {
         self.awaiting = None;
-        self.state = match self
-            .evidence
-            .record(&self.request, &self.versions, next, result)
-        {
-            Ok(()) => State::Ready,
-            Err(reason) => State::Paused(reason),
-        };
+        self.state =
+            match self
+                .evidence
+                .record(&self.request, &self.versions, result.map_err(|_| next))
+            {
+                Ok(()) => State::Ready,
+                Err(reason) => State::Paused(reason),
+            };
         Ok(self.state)
     }
 

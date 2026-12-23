@@ -1,6 +1,7 @@
 //! 受け付けた一実行をメモリ上で進める。接続、永続化、再送の受付は行わない。
 mod access;
 mod evidence;
+pub mod progress;
 pub mod sources;
 mod step;
 
@@ -136,6 +137,7 @@ impl Run {
         }
         Ok(Self {
             session: access.session,
+            evidence: evidence::Evidence::new(&request, &versions),
             request,
             versions,
             model: settings
@@ -143,7 +145,6 @@ impl Run {
                 .or(settings.business)
                 .unwrap_or(settings.default),
             usage: Usage::default(),
-            evidence: evidence::Evidence::default(),
             state: State::Ready,
             awaiting: None,
             summary: None,
@@ -172,7 +173,7 @@ impl Run {
             usage: self.usage,
             receipts: &self.evidence.receipts,
             history: &self.evidence.history,
-            pending: self.evidence.missing(&self.request, &self.versions),
+            pending: self.evidence.pending(&self.versions).collect(),
             state: self.state,
             awaiting: self.awaiting.as_ref().map(|pending| &pending.ticket),
             summary: self.summary.as_ref(),
