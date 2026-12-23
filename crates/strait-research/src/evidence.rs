@@ -1,6 +1,8 @@
 use strait_contract::{Id, Purpose, Request, SourceRef, WorkScope};
 
-use crate::{Interrupted, Stop};
+use std::collections::HashSet;
+
+use crate::Stop;
 
 /// 各道具は対象のどの出典版を実際に確認できたかを返す。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,8 +40,11 @@ pub enum Observation {
     Interrupted(Pending),
 }
 
-#[derive(Default)]
+#[derive(PartialEq)]
 pub(super) struct Evidence {
+    all: HashSet<SourceRef>,
+    // 手順の順序は固定し、各手順でまだ確認の必要な版だけを持つ。
+    remaining: Vec<(Check, HashSet<SourceRef>)>,
     pub(super) receipts: Vec<Receipt>,
     pub(super) history: Vec<Observation>,
 }
@@ -53,25 +58,92 @@ pub(super) fn required(request: &Request) -> &'static [Check] {
 }
 
 impl Evidence {
+    pub(super) fn new(request: &Request, versions: &[SourceRef]) -> Self {
+        let all: HashSet<_> = versions.iter().copied().collect();
+        let mut remaining = Vec::new();
+        for &check in required(request) {
+            let pending = if check == Check::FollowUp {
+                HashSet::new()
+            } else {
+                all.clone()
+            };
+            remaining.push((check, pending));
+        }
+        Self {
+            all,
+            remaining,
+            receipts: Vec::new(),
+            history: Vec::new(),
+        }
+    }
+
+    fn open(&self) -> impl Iterator<Item = &(Check, HashSet<SourceRef>)> {
+        self.remaining.iter().filter(|(_, set)| !set.is_empty())
+    }
+
+    // 集合の順序は使わず、命令や表示に必要な分だけを受付順に並べる。
+    pub(super) fn pending<'a>(
+        &'a self,
+        versions: &'a [SourceRef],
+    ) -> impl Iterator<Item = Pending> + 'a {
+        self.open().map(|(check, set)| Pending {
+            check: *check,
+            versions: versions
+                .iter()
+                .copied()
+                .filter(|v| set.contains(v))
+                .collect(),
+        })
+    }
+
     pub(super) fn record(
         &mut self,
         request: &Request,
         versions: &[SourceRef],
-        next: &Pending,
-        result: Result<Receipt, Interrupted>,
+        result: Result<Receipt, &Pending>,
     ) -> Result<(), Stop> {
-        let Ok(receipt) = result else {
-            self.history.push(Observation::Interrupted(next.clone()));
-            return Err(Stop::Interrupted);
+        let receipt = match result {
+            Err(next) => {
+                if self.pending(versions).next().as_ref() != Some(next) {
+                    return Err(Stop::InvalidReceipt);
+                }
+                self.history.push(Observation::Interrupted(next.clone()));
+                return Err(Stop::Interrupted);
+            }
+            Ok(receipt) => receipt,
         };
-        receipt.validate(request, versions, next)?;
-        let advances = receipt.versions.iter().any(|v| next.versions.contains(v));
-        if receipt.conflict && (receipt.check == Check::FollowUp || !advances) {
-            self.history.push(Observation::Unresolved(receipt));
-            return Err(Stop::UnresolvedConflict);
+        let Some((check, missing)) = self.open().next() else {
+            return Err(Stop::InvalidReceipt);
+        };
+        receipt.validate(request, &self.all, *check)?;
+        let advances = receipt.versions.iter().any(|v| missing.contains(v));
+        if receipt.conflict {
+            let Some((_, follow_up)) = self
+                .remaining
+                .iter_mut()
+                .find(|(c, _)| *c == Check::FollowUp)
+            else {
+                return Err(Stop::InvalidReceipt);
+            };
+            if receipt.check != Check::FollowUp || receipt.versions.is_empty() {
+                follow_up.clone_from(&self.all);
+            } else {
+                follow_up.extend(&receipt.versions);
+            }
+            if receipt.check == Check::FollowUp || !advances {
+                self.history.push(Observation::Unresolved(receipt));
+                return Err(Stop::UnresolvedConflict);
+            }
         }
         if !advances {
             return Err(Stop::NoProgress);
+        }
+        for (check, missing) in &mut self.remaining {
+            if *check == receipt.check {
+                for version in &receipt.versions {
+                    missing.remove(version);
+                }
+            }
         }
         self.history.push(Observation::Recorded {
             receipt_index: self.receipts.len(),
@@ -79,57 +151,10 @@ impl Evidence {
         self.receipts.push(receipt);
         Ok(())
     }
-
-    pub(super) fn missing(&self, request: &Request, versions: &[SourceRef]) -> Vec<Pending> {
-        let mut pending = vec![];
-        for &check in required(request) {
-            let missing: Vec<_> = versions
-                .iter()
-                .copied()
-                .filter(|v| match check {
-                    Check::FollowUp => self.needs_follow_up(v),
-                    _ => !self
-                        .receipts
-                        .iter()
-                        .any(|r| r.check == check && r.versions.contains(v)),
-                })
-                .collect();
-            if !missing.is_empty() {
-                pending.push(Pending {
-                    check,
-                    versions: missing,
-                });
-            }
-        }
-        pending
-    }
-
-    fn needs_follow_up(&self, version: &SourceRef) -> bool {
-        // 通常の手順での矛盾は全版を対象にする。その後は版ごとの最後の追加確認で判断する。
-        for event in self.history.iter().rev() {
-            let receipt = match event {
-                Observation::Recorded { receipt_index } => &self.receipts[*receipt_index],
-                Observation::Unresolved(receipt) => receipt,
-                Observation::Interrupted(_) => continue,
-            };
-            // どの版か特定できない矛盾は、確認済みの版も含めて解消する。
-            if receipt.conflict && receipt.versions.is_empty() {
-                return true;
-            }
-            if receipt.check == Check::FollowUp {
-                if receipt.versions.contains(version) {
-                    return receipt.conflict;
-                }
-            } else if receipt.conflict {
-                return true;
-            }
-        }
-        false
-    }
 }
 
 pub(super) fn unique(versions: &[SourceRef]) -> bool {
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     versions.iter().all(|v| seen.insert(v))
 }
 
@@ -137,12 +162,12 @@ impl Receipt {
     fn validate(
         &self,
         request: &Request,
-        versions: &[SourceRef],
-        pending: &Pending,
+        versions: &HashSet<SourceRef>,
+        expected: Check,
     ) -> Result<(), Stop> {
         if self.scope != request.scope()
             || Some(self.request_id) != request.request_id()
-            || self.check != pending.check
+            || self.check != expected
             || !unique(&self.versions)
             || self.versions.iter().any(|v| !versions.contains(v))
         {
