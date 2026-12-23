@@ -136,6 +136,8 @@ git check-ignore -v -- .env.local data/sample.csv secrets/example.key backups/te
 
 [事業未定からの探索](docs/exploration.md)の変更時は共通契約の試験で、候補ごとの根拠・費用・継続の負担・試験の結果を照合し、会社やサイトがなくても比較できることを確認する。
 
+[事業案の比較画面](docs/ideas.md)を変更したら、Web のビルド後に `python3 -B tests/browser/exploration.py server/target/debug` で、未確認の二案、同一要求の再送、後日の再読・追記、撤回後の画面と狭い幅での操作を照合する。
+
 [探索記録の保存](docs/exploration-store.md)を変更したら、`python3 -B tests/local/exploration.py server/target/debug` で出典なしの仮説、計画と結果の履歴、当時の許諾と現在の許諾、保存応答の消失と同時追記を照合する。復元点と現行の許可が片方でも欠ける版を再送で復活させない。専用 MCP と他の目的で探索を保存できないことを確かめる。
 
 業務操作を変更するときは [Web と専用 MCP の共通契約](docs/api.md)と架空の JSON 例を照合する。対象のクレートとサーバーを [共通の手順](docs/setup.md#検査する) で検査する。

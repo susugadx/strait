@@ -182,8 +182,17 @@ test('別目的、引用順の誤り、元記事の欠落、判定や取得状�
   await reject(operations);
   current[1].content.receptions = { state: 'measured', value: '18446744073709551616' };
   await reject(operations);
-  result.scope = { ...operations, purpose: 'exploration' };
+  result.scope = { ...operations, purpose: 'unknown' };
   await assert.rejects(readContext(token), { code: 'unavailable' });
+});
+
+test('探索の仕事は開けるが、三業務の本文の読取・保存には渡さない', async t => {
+  const scope = { ...operations, purpose: 'exploration' };
+  const requests = mockRead(t, { scope });
+  assert.deepEqual(await readContext(token), { scope, researchDemo: false });
+  await assert.rejects(readWork(token, scope), { code: 'unavailable' });
+  await assert.rejects(saveDraft(token, { operation: 'save_draft', scope }), { code: 'unavailable' });
+  assert.deepEqual(requests, [{ url: '/api/context', body: {} }]);
 });
 
 test('保存結果の仕事と目的を照合し、権限拒否時の詳細を出さない', async t => {

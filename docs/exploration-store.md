@@ -4,7 +4,7 @@
 
 ## Web から保存する
 
-隔離用の `strait-local` を `STRAIT_PURPOSE=exploration` で起動し、選択した事業・仕事の `scope` を使う。入口は `POST /api/work`。この探索の保存・再開は Web の HTTP 操作に限る。専用 MCP やブラウザーの編集画面は対象外。
+隔離用の `strait-local` を `STRAIT_PURPOSE=exploration` で起動し、選択した事業・仕事の `scope` を使う。入口は `POST /api/work`。この探索の保存・再開は Web の HTTP 操作に限る。[事業案の比較画面](ideas.md)でも同じ HTTP 操作を使う。専用 MCP は対象外。
 
 | 操作 | 要求の項目 | 成功時の `result` |
 | --- | --- | --- |

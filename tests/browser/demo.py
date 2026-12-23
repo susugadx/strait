@@ -14,7 +14,7 @@ from folio import configure, correct
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binaries", help="ビルド済みのサーバーがあるディレクトリ")
-    parser.add_argument("purpose", nargs="?", choices=("sales", "acquisition", "client_operations"), default="sales")
+    parser.add_argument("purpose", nargs="?", choices=("sales", "acquisition", "client_operations", "exploration"), default="sales")
     parser.add_argument("--research", action="store_true", help="営業の追加調査の受付と内部確認を試す")
     parser.add_argument("--outcomes", action="store_true", help="集客・報告で実施後の結果の追記を試す")
     parser.add_argument("--intake", action="store_true", help="顧客報告に架空明細を取り込んで単価を確認する")
@@ -24,7 +24,7 @@ def main():
         parser.error("--discover は営業の最初の探索だけに使えます。")
     if args.intake and (args.purpose != "client_operations" or args.research or args.outcomes):
         parser.error("--intake は顧客運用の架空例だけで単独で使えます。")
-    if args.outcomes and args.purpose == "sales":
+    if args.outcomes and args.purpose not in ("acquisition", "client_operations"):
         parser.error("--outcomes は自社集客か顧客運用の架空例だけで使えます。")
     if args.research and args.purpose != "sales":
         parser.error("--research は営業の架空例だけで使えます。")
@@ -33,6 +33,16 @@ def main():
     if not all((Path("web/dist") / name).is_file() for name in
                ("index.html", "assets/app.js", "assets/app.css")):
         raise SystemExit("先に web/ で npm run build を実行してください。")
+    if args.purpose == "exploration":
+        from exploration import prepare, records, web_grant
+        from lab import empty_cluster
+
+        scope = records()[0]["scope"]
+        with empty_cluster(args.binaries) as lab:
+            prepare(lab, scope)
+            web_grant(lab, scope, "read_work")
+            web_grant(lab, scope, "save_draft")
+            return interact(lab, scope)
     with laboratory(args.binaries, seed_sales=not args.discover) as lab:
         if args.discover:
             return start_discovery(lab)
@@ -109,6 +119,9 @@ def interact(lab, scope, research=False, *, discovery=None):
     with lab.http():
         print("架空データ専用です。次のリンクは保存・共有しないでください。")
         print(lab.url + "/#token=" + lab.token)
+        if scope and scope["purpose"] == "exploration":
+            input("終了すると架空の比較記録も消えます。終了するには Enter を押してください。")
+            return
         corrected = False
         while True:
             prompt = "訂正例を追加するには 1、"
