@@ -69,6 +69,12 @@ jobs:
           set -euo pipefail
           cargo build --locked --offline --manifest-path crates/strait-research/Cargo.toml --example paired_trial
           python3.12 -B tests/local/paired_trial.py "$PWD/crates/strait-research/target/debug/examples/paired_trial"
+      - name: Verify recovery from a simulated column change
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked --offline --manifest-path crates/strait-intake/Cargo.toml --example repair_trial
+          python3.12 -B tests/local/repair_trial.py "$PWD/crates/strait-intake/target/debug/examples/repair_trial"
       - name: Test local work over HTTP, MCP and PostgreSQL
         shell: bash
         run: |
