@@ -1,5 +1,6 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { readWork } from './api.ts';
+import { useReadFailure } from './read-access.ts';
 import type { Version } from './contract.ts';
 import type { SheetWork } from './sheet.ts';
 import { unitCsv } from './unit-export.ts';
@@ -22,6 +23,7 @@ const messages = {
 };
 
 export function UnitDownload({ work, version, token, frozen, onCheck, onMismatch }: Props) {
+  const readFailed = useReadFailure();
   const labelId = useId();
   const [status, setStatus] = useState<keyof typeof messages>('idle');
   const active = useRef<AbortController | null>(null);
@@ -44,7 +46,7 @@ export function UnitDownload({ work, version, token, frozen, onCheck, onMismatch
     setStatus('checking');
 
     try {
-      const current = await readWork(token, work.scope, request.signal).catch(() => undefined);
+      const current = await readWork(token, work.scope, request.signal).catch(readFailed);
       if (request.signal.aborted) return;
       if (!current || unitCsv(current, version) !== shown) {
         await onMismatch().catch(() => undefined);

@@ -1,10 +1,29 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { ApiError, readContacts, readContext, readToken, readWork } from './api.ts';
 import { Workspace, Shell } from './workspace.tsx';
 import { SheetWorkspace } from './sheet-workspace.tsx';
+import { ReadDenied } from './read-access.ts';
 import './styles.css';
+
+const titles = { acquisition: '自社集客', client_operations: '顧客運用', sales: '営業先の比較' };
+
+function DeniedWork() {
+  return <Shell title="仕事を開く"><div className="state-panel" role="alert"><h1>この仕事を開けません</h1><p>アクセス権限を確認してください。</p></div></Shell>;
+}
+
+// 接続と仕事の組ごとに保持する。拒否より前に開始した再読が成功しても表示を戻さない。
+function OpenWork({ children, purpose }: { children: ReactNode; purpose?: keyof typeof titles }) {
+  const [denied, setDenied] = useState(false);
+  useEffect(() => {
+    document.title = (!denied && purpose ? titles[purpose] : '仕事を開く') + ' | Strait';
+    return () => { document.title = '仕事を開く | Strait'; };
+  }, [denied, purpose]);
+
+  if (denied) return <DeniedWork />;
+  return <ReadDenied.Provider value={() => setDenied(true)}>{children}</ReadDenied.Provider>;
+}
 
 function Desk({ token }: { token: string }) {
   const query = useQuery({
@@ -23,16 +42,8 @@ function Desk({ token }: { token: string }) {
   });
 
   const purpose = query.isError ? undefined : query.data?.sheet?.scope.purpose ?? query.data?.work?.scope.purpose;
-  useEffect(() => {
-    const titles = { acquisition: '自社集客', client_operations: '顧客運用', sales: '営業先の比較' };
-    document.title = (purpose ? titles[purpose] : '仕事を開く') + ' | Strait';
-    return () => { document.title = '仕事を開く | Strait'; };
-  }, [purpose]);
-
   const denied = query.error instanceof ApiError && query.error.code === 'denied';
-  if (denied) {
-    return <Shell title="仕事を開く"><div className="state-panel" role="alert"><h1>この仕事を開けません</h1><p>アクセス権限を確認してください。</p></div></Shell>;
-  }
+  if (denied) return <DeniedWork />;
   if (query.isError && !query.data) {
     return <Shell title="仕事を開く"><div className="state-panel" role="alert">
       <h1>仕事を読み込めませんでした</h1>
@@ -48,9 +59,11 @@ function Desk({ token }: { token: string }) {
   const key = `${scope.business_id}/${scope.purpose}/${scope.work_id}`;
   const activity = query.isFetching ? 'refreshing' : query.isError ? 'unavailable' : undefined;
   const reload = () => query.refetch();
-  return sheet
-    ? <SheetWorkspace key={key} token={token} work={sheet} activity={activity} reload={reload} />
-    : <Workspace key={key} token={token} researchDemo={query.data.researchDemo === true} work={work} contacts={contacts} activity={activity} reload={reload} />;
+  return <OpenWork key={key} purpose={purpose}>
+    {sheet
+      ? <SheetWorkspace token={token} work={sheet} activity={activity} reload={reload} />
+      : <Workspace token={token} researchDemo={query.data.researchDemo === true} work={work} contacts={contacts} activity={activity} reload={reload} />}
+  </OpenWork>;
 }
 
 function Session({ token }: { token: string }) {

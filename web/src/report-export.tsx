@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { readWork } from './api.ts';
+import { useReadFailure } from './read-access.ts';
 import { drawReportChart } from './report-chart.ts';
 import { reportCells, reportCsv, selectReportRows, type ReportCell, type ReportRows } from './report-rows.ts';
 import { countLabel, versionRef, type SheetVersion, type SheetWork } from './sheet.ts';
@@ -107,6 +108,7 @@ function Preview({ detail, busy, save }: { detail: ReportRows; busy: boolean; sa
 }
 
 export function ReportExport({ token, work, saved, frozen, onCheck, onMismatch }: Props) {
+  const readFailed = useReadFailure();
   const [cells, setCells] = useState(reportCells);
   const [preview, setPreview] = useState<ReportRows>();
   const [busy, setBusy] = useState(false);
@@ -141,7 +143,7 @@ export function ReportExport({ token, work, saved, frozen, onCheck, onMismatch }
     active.current = request;
     setBusy(true);
     setMessage('');
-    const latest = await readWork(token, work.scope, request.signal).catch(() => undefined);
+    const latest = await readWork(token, work.scope, request.signal).catch(readFailed);
     if (request.signal.aborted) return;
     active.current = null;
     setBusy(false);

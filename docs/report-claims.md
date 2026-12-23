@@ -22,4 +22,4 @@
 cargo test --offline --locked --manifest-path crates/strait-contract/Cargo.toml --test report_claims
 ```
 
-[回帰試験](../crates/strait-contract/tests/report_claims.rs)は、同一版の別指標、期間と出典の食い違い、訂正前後の混同、別の仕事、未取得と実測0件を確認する。Web・専用 MCP・独自 AI ランタイムでの呼出と、実資料への接続は今後の検証に含まれる。
+[回帰試験](../crates/strait-contract/tests/report_claims.rs)は、同一版の別指標、期間と出典の食い違い、訂正前後の混同、別の仕事、未取得と実測0件を確認する。[報告編集画面の照合](report-check.md)では、既存の仕事の読取で再取得した資料を使い、ブラウザー内で利用者の指定値と比べる。Rust の照合関数を Web・専用 MCP・独自 AI ランタイムから直接呼び出すことや、実資料への接続は今後の検証に含まれる。

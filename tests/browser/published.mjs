@@ -24,6 +24,75 @@ async function checkReport(page, amount, receptions) {
   await unit.getByRole('heading').locator('..').getByText('確定', { exact: true }).waitFor();
 }
 
+async function specifyCount(page, metric = 'receptions', value = '8') {
+  const panel = page.getByTestId('report-check');
+  const phase = page.getByTestId('report-check-phase');
+  if (!await phase.isVisible()) await panel.locator('summary').click();
+  await phase.selectOption('after');
+  await page.getByTestId('report-check-metric').selectOption(metric);
+  await page.getByTestId('report-check-state').selectOption(value === null ? 'not_acquired' : 'measured');
+  if (value !== null) await page.getByTestId('report-check-value').fill(value);
+}
+
+async function submitCount(page, scope, byEnter = false) {
+  const [response] = await Promise.all([
+    page.waitForResponse(item => new URL(item.url()).pathname === '/api/work'),
+    byEnter ? page.getByTestId('report-check-value').press('Enter') : page.getByTestId('report-check-run').click(),
+  ]);
+  assert.deepEqual(response.request().postDataJSON(), { operation: 'read_work', scope });
+  const result = page.getByTestId('report-check-result');
+  await result.waitFor();
+  return result;
+}
+
+async function checkCurrent(page, scope, metric, input, verdict, reading) {
+  await specifyCount(page, metric, input);
+  const result = await submitCount(page, scope);
+  const row = result.getByTestId('report-check-editor');
+  assert.equal(await row.getAttribute('data-cell'), 'after.' + metric);
+  assert.equal(await row.getAttribute('data-verdict'), verdict);
+  assert.equal(await row.locator('b').innerText(), reading);
+}
+
+async function checkCount(page, scope, editor, other, byEnter = false) {
+  await specifyCount(page);
+  const result = await submitCount(page, scope, byEnter);
+  for (const [side, verdict] of [['editor', editor], other]) {
+    const row = result.getByTestId('report-check-' + side);
+    assert.equal(await row.getAttribute('data-verdict'), verdict);
+    assert.equal(await row.getAttribute('data-cell'), 'after.receptions');
+    assert.equal(await row.getByTestId('report-check-finality').innerText(), '確定');
+    assert.ok((await row.innerText()).includes(verdict === 'match' ? '第 2 版' : '第 3 版'));
+    assert.match(await row.innerText(), verdict === 'match' ? /8\s*件 · 一致/ : /5\s*件 · 不一致/);
+  }
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+}
+
+async function delayCount(page, change) {
+  await specifyCount(page);
+  // 実応答の解析が終わってから画面へ渡すまでに、選択を変更する。
+  await page.evaluate(() => {
+    const original = Response.prototype.json;
+    Response.prototype.json = async function () {
+      const value = await original.call(this);
+      if (new URL(this.url, location.href).pathname === '/api/work') {
+        Response.prototype.json = original;
+        await new Promise(resolve => { window.releaseCount = resolve; });
+      }
+      return value;
+    };
+  });
+  await page.getByTestId('report-check-run').click();
+  await page.waitForFunction(() => typeof window.releaseCount === 'function');
+  await change();
+  await page.evaluate(async () => {
+    window.releaseCount();
+    delete window.releaseCount;
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
+  assert.equal(await page.getByTestId('report-check-result').count(), 0);
+}
+
 async function refresh(page) {
   await page.locator('#refresh').click();
   await page.locator('#refresh:enabled').waitFor();
@@ -131,7 +200,7 @@ try {
   assert.equal(await applyLatest.count(), 0);
   assert.equal(await body.inputValue(), fields.body);
   await csv.check(original, version);
-  const edited = '受付資料の確認後に、報告文を見直します。';
+  const edited = '後期の実受付は8件です。受付資料の確認後に報告文を見直します。';
   await body.fill(edited);
   await checkpoint('waiting-checked');
 
@@ -148,8 +217,20 @@ try {
   const latest = await checkpoint('corrected');
   await refresh(page);
   await checkReport(page, '1,500', '8');
-  await applyLatest.click();
+  await checkCount(page, scope, 'match', ['latest', 'mismatch']);
+  await delayCount(page, async () => {
+    await body.fill(edited + '追記');
+    await body.fill(edited);
+  });
+  await delayCount(page, async () => {
+    await newDraft.click();
+    await savedDraft.click();
+  });
+  await delayCount(page, () => applyLatest.click());
   await checkReport(page, '2,400', '5');
+  assert.equal(await saveDraft.isEnabled(), true);
+  await checkCount(page, scope, 'mismatch', ['saved', 'match'], true);
+  assert.equal(saves, 1);
   assert.equal(await body.inputValue(), edited);
   await csv.check(latest);
 
@@ -161,6 +242,9 @@ try {
   assert.equal(await saveDraft.isDisabled(), true);
   assert.equal(await body.inputValue(), edited);
   await csv.check(original, version);
+  assert.equal(await page.getByTestId('report-check-result').count(), 0);
+  const checkButton = page.getByTestId('report-check-run');
+  if (await checkButton.count()) assert.equal(await checkButton.isDisabled(), true);
   await checkpoint('original-checked');
   await checkpoint('again-restored');
   await refresh(page);
@@ -171,6 +255,55 @@ try {
   await checkReport(page, '1,500', '8');
   assert.equal(await body.inputValue(), edited);
 
+  await newDraft.click();
+  await checkpoint('before-zero_receptions');
+  await checkpoint('zero_receptions');
+  await refresh(page);
+  await checkCurrent(page, scope, 'receptions', '0', 'match', '0 件');
+  await checkCurrent(page, scope, 'receptions', null, 'mismatch', '0 件');
+  await checkCurrent(page, scope, 'events', '10', 'match', '10 件');
+  await checkpoint('before-not_acquired');
+  await checkpoint('not_acquired');
+  await refresh(page);
+  await checkCurrent(page, scope, 'receptions', '0', 'mismatch', '未取得');
+  await checkCurrent(page, scope, 'receptions', null, 'match', '未取得');
+  await savedDraft.click();
+  assert.equal(await body.inputValue(), edited);
+  await specifyCount(page);
+  await checkpoint('before-revoke');
+  await checkpoint('revoke-read');
+  // 拒否の解析後、照合側で受け取るまでに、入力と開閉を変える。
+  await page.evaluate(() => {
+    const read = Response.prototype.json;
+    Response.prototype.json = async function () {
+      const body = await read.call(this);
+      if (new URL(this.url).pathname === '/api/work' && body?.code === 'denied') {
+        Response.prototype.json = read;
+        await new Promise(resolve => { window.releaseDenial = resolve; });
+      }
+      return body;
+    };
+  });
+  const [denial] = await Promise.all([
+    page.waitForResponse(item => new URL(item.url()).pathname === '/api/work'),
+    page.getByTestId('report-check-run').click(),
+  ]);
+  assert.deepEqual(denial.request().postDataJSON(), { operation: 'read_work', scope });
+  assert.deepEqual(await denial.json(), { status: 'error', code: 'denied' });
+  await page.waitForFunction(() => typeof window.releaseDenial === 'function');
+  await page.getByTestId('report-check-value').fill('9');
+  const toggle = page.getByTestId('report-check').locator('summary');
+  await toggle.click();
+  await toggle.click();
+  await page.evaluate(() => {
+    window.releaseDenial();
+    delete window.releaseDenial;
+  });
+  await page.getByRole('heading', { name: 'この仕事を開けません' }).waitFor();
+  for (const id of ['report-check', 'report-check-result', 'comparison-table', 'saved-draft']) {
+    assert.equal(await page.getByTestId(id).count(), 0);
+  }
+  assert.equal(await body.count(), 0);
   csv.expectCount(3);
   assert.equal(saves, 1);
   assert.deepEqual(unexpected, []);

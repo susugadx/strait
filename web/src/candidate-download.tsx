@@ -1,5 +1,6 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { readWork } from './api.ts';
+import { useReadFailure } from './read-access.ts';
 import { candidateCsv } from './candidate-csv.ts';
 import type { ComparisonTarget, Work } from './contract.ts';
 import { comparisonCandidates, date, displayId } from './model.ts';
@@ -23,6 +24,7 @@ const messages = {
 
 export function CandidateDownload({ work, filter, token, onCheck, onMismatch }: Props) {
   const controlsId = useId();
+  const readFailed = useReadFailure();
   const [open, setOpen] = useState(false);
   const [selected, setSelected] = useState('');
   const [status, setStatus] = useState<keyof typeof messages>('idle');
@@ -62,7 +64,7 @@ export function CandidateDownload({ work, filter, token, onCheck, onMismatch }: 
     try {
       const confirmed = await readWork(token, work.scope, request.signal)
         .then(current => request.signal.aborted ? undefined : candidateCsv(current, filter, selectedId))
-        .catch(() => undefined);
+        .catch(readFailed);
       if (request.signal.aborted) return;
       if (confirmed !== shown) {
         setStatus('mismatch');
