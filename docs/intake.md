@@ -6,6 +6,8 @@
 
 過去の複数期間は[日別の受付履歴](history.md)として取り込める。[隔離 DB と HTTP の試験](intake-local.md)で、複数回に分けた取込や訂正後の再開も確かめる。
 
+取込前に[情報源の設定を確認](source-checks.md)できる。設定のまま受け取れなかった資料は、[改善依頼と再取込](improvement.md)で対象版を指定して見直す。
+
 ## 架空の明細を取り込む
 
 リポジトリのルートから実行する。[初回ファイル](../crates/strait-intake/tests/initial.json)と[公開 API の試験](../crates/strait-intake/tests/intake.rs)だけで試せる。依存の準備は[共通手順](setup.md)を参照する。

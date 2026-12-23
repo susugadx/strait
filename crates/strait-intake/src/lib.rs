@@ -2,7 +2,9 @@
 pub mod checkpoint;
 mod file;
 pub mod history;
+pub mod improvement;
 pub mod publication;
+pub mod qualification;
 pub mod report;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -144,6 +146,12 @@ impl Series {
         }
     }
 
+    fn is_late(&self, revision: Revision) -> bool {
+        let number = i32::from(revision);
+        self.head.is_some_and(|s| number < i32::from(s.revision))
+            || self.held_until.is_some_and(|min| number < min)
+    }
+
     fn receive(&mut self, entry: Entry, affected: &mut BTreeSet<usize>) -> Decision {
         let revision = entry.source.revision;
         let number = i32::from(revision);
@@ -160,9 +168,7 @@ impl Series {
             return Decision::Replay;
         }
         self.versions.insert(revision, entry);
-        if self.head.is_some_and(|s| number < i32::from(s.revision))
-            || self.held_until.is_some_and(|min| number < min)
-        {
+        if self.is_late(revision) {
             return Decision::Late;
         }
         self.held_until = None;
@@ -330,14 +336,18 @@ impl Intake {
                 }
             }
         }
+        Ok(self.receipt(rows, absent, affected))
+    }
+
+    fn receipt(&self, rows: Vec<Decision>, absent: Vec<Id>, affected: BTreeSet<usize>) -> Receipt {
         let recheck = affected
             .into_iter()
             .map(|index| self.citations[index].0)
             .collect();
-        Ok(Receipt {
+        Receipt {
             rows,
             absent,
             recheck,
-        })
+        }
     }
 }
