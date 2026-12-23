@@ -57,6 +57,8 @@ git check-ignore -v -- .env.local data/sample.csv secrets/example.key backups/te
 
 [同じ条件での採点](docs/paired.md)では課題・資料・利用条件の不一致と回答自体の誤りを分ける。分析のテストを実行し、計測できない項目がゼロにならないことを確認する。[模擬回答の照合](docs/paired-trial.md)では同じ版の実行例で、正答、誤読、応答消失、条件違いを試す。架空例の採点を実モデルの比較結果と扱わない。
 
+[優先順位と再提示](docs/priority.md)では1仕事の複数行動、[実工数の訂正と旧版](docs/actual-effort.md)、余力、未計測とゼロ、閲覧許可の変更を確認する。期日の到来と観測の悪化が重なっても同じ行動に再提示を重ねない。
+
 [日次分析](docs/analysis.md)を変更したら、Python 3.12 で `analysis` に移動し `python3.12 -B -m unittest discover -s tests -v` を実行する。発行後の訂正を訓練入力に混ぜず、基準と候補を同じ実測日で評価する。
 
 [単価 CSV](docs/unit-export.md)では、最新の資料と保存時の資料を区別し、出力した各列と同じ仕事の専用 MCP 応答を照合する。表示後の訂正、資料切替と撤回による中止も検査する。

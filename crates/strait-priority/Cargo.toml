@@ -1,0 +1,10 @@
+[package]
+name = "strait-priority"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Strait の行動の優先順位と保留中の仕事の再提示"
+
+[dependencies]
+strait-policy = { path = "../strait-policy" }
+strait-profit = { path = "../strait-profit" }
