@@ -22,4 +22,6 @@ cargo fmt --manifest-path crates/strait-intake/Cargo.toml --all --check
 cargo test --locked --manifest-path crates/strait-intake/Cargo.toml
 ```
 
+[改善依頼の往復試験](repair-trial.md)では、別プロセスから返答を受け取り、修正候補を別に用意して元の取込先で確認する。
+
 中断と再開の試験は同じインスタンス内で依頼と状態を読み戻す範囲。別件の台帳、プロセスを越えた保存・再開、期限後の判断、実際の取得元への接続、隔離環境での Codex への依頼・結果回収は後続の確認に残る。
