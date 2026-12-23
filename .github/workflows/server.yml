@@ -27,6 +27,8 @@ jobs:
       - name: Test daily analysis
         working-directory: analysis
         run: python3.12 -B -m unittest discover -s tests -v
+      - name: Test notification recovery with synthetic observations
+        run: python3.12 -B tests/local/notifications.py -v
       - name: Test database migrations
         shell: bash
         run: |
