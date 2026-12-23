@@ -1,5 +1,6 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { readWork } from './api.ts';
+import { useReadFailure } from './read-access.ts';
 import type { Purpose, SavedDraft, Scope, Version, Work } from './contract.ts';
 import { selectManuscript, type Manuscript } from './manuscript.ts';
 import { selectOffer, type Offer } from './offer.ts';
@@ -84,6 +85,7 @@ export function SalesPanel({ work, saved, ...actions }: OutputActions & { work: 
 }
 
 function OutputPanel({ token, scope, version, shown, readSelected, frozen, onCheck, onMismatch }: PanelProps) {
+  const readFailed = useReadFailure();
   const headingId = useId();
   const previewId = useId();
   const bodyId = useId();
@@ -116,7 +118,7 @@ function OutputPanel({ token, scope, version, shown, readSelected, frozen, onChe
       const verified = readSelected(request.signal).then(selected => {
         // 選択した保存版から固定順で作った全項目を照合する。
         return selected && JSON.stringify(selected) === JSON.stringify(expected) ? selected : undefined;
-      }).catch(() => undefined);
+      }).catch(readFailed);
       const copying = operation === 'copy' ? copyBody(verified, request.signal) : undefined;
       const checked = await verified;
       if (request.signal.aborted) return;

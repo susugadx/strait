@@ -9,7 +9,8 @@ from browser_steps import expect
 from intake import COST, RECEPTIONS, receipt, request, row
 from lab import fixture, laboratory
 from published import check_publication, enable_publication, prepare, read_report, McpClient
-from unit_cost import calculated, measured
+from sales import result
+from unit_cost import NOT_ACQUIRED, calculated, measured
 
 
 def exercise(lab):
@@ -64,13 +65,30 @@ def exercise(lab):
             resume = request(scope, 0x926, "receptions", row(RECEPTIONS, 2, "件", "5"))
             assert lab.post("intake", resume) == receipt(resume, 6, ["replay"])
             expect(browser, "again-restored")
-            assert browser.wait(timeout=45) == 0
+            for revision, value, state in (
+                (3, measured(0), "zero_receptions"), (4, NOT_ACQUIRED, "not_acquired"),
+            ):
+                expect(browser, "before-" + state)
+                detail = {**row(RECEPTIONS, revision, "件", "0"), "observation": value}
+                update = request(scope, 0x924 + revision, "receptions", detail)
+                assert lab.post("intake", update) == receipt(update, revision + 4, ["updated"])
+                work = read_report(lab, client, read)
+                check_publication(work, revision + 1, 1, revision, cost, value, {"state": state})
+                assert work["sources"][1]["content"]["events"] == {"state": "measured", "value": "10"}
+                expect(browser, state)
+            expect(browser, "before-revoke")
             assert read_report(lab, client, read)["drafts"] == [saved]
+            lab.sql("DELETE FROM strait.work_grants WHERE purpose='client_operations' "
+                    "AND entry='web' AND operation='read_work'")
+            expect(browser, "revoke-read")
+            assert browser.wait(timeout=45) == 0
+            assert result(client.read_work(scope))["drafts"] == [saved]
         finally:
             if browser.poll() is None:
                 browser.kill()
 
     print("PASS: 375 px の Chromium で取込、報告保存、保留と再訪、正規行による復帰、訂正を確認")
+    print("PASS: 件数の照合で実受付8件と訂正後の5件、実測0件と未取得、イベント10件を区別し追加保存なし")
     print("PASS: 保存版と訂正後の単価 CSV 3件の全40列を照合し、保留中も新規入力と改訂中の引用を保持")
 
 

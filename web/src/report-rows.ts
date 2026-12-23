@@ -19,7 +19,7 @@ export interface ReportSelection {
   cells: readonly ReportCell[];
 }
 
-type ReportRow = Readonly<{
+export type ReportRow = Readonly<{
   cell: ReportCell;
   phase: Phase;
   metric: Metric;
@@ -45,21 +45,11 @@ export interface ReportRows {
   readonly totalCount: number;
 }
 
-export function selectReportRows(work: SheetWork, selection: ReportSelection): ReportRows | undefined {
-  const { scope, version } = selection;
-  if (scope.purpose !== 'client_operations' || work.scope.purpose !== scope.purpose
-    || work.scope.business_id !== scope.business_id || work.scope.work_id !== scope.work_id) return;
-
-  const selected = new Set(selection.cells);
-  const chosen = cells.filter(cell => selected.has(cell.id));
-  if (!chosen.length || chosen.length !== selection.cells.length) return;
-
-  const saved = work.drafts.find(item => sameVersion(item, version));
-  const refs = saved?.references;
-  if (!saved || !refs?.comparison || refs.evidence.length !== phases.length
+export function comparisonRows(refs: SheetWork['latest'] | undefined): ReportRow[] | undefined {
+  if (!refs?.comparison || refs.evidence.length !== phases.length
     || refs.content.length !== phases.length) return;
 
-  const rows: ReportRow[] = chosen.map(({ id, phase, metric, index }) => {
+  return cells.map(({ id, phase, metric, index }) => {
     const observation = refs.content[index];
     const evidence = refs.evidence[index];
     const { start_at, end_at, time_zone } = observation.period;
@@ -75,6 +65,21 @@ export function selectReportRows(work: SheetWork, selection: ReportSelection): R
       ...(count.state === 'measured' ? { state: count.state, value: count.value } : { state: count.state, value: null }),
     };
   });
+}
+
+export function selectReportRows(work: SheetWork, selection: ReportSelection): ReportRows | undefined {
+  const { scope, version } = selection;
+  if (scope.purpose !== 'client_operations' || work.scope.purpose !== scope.purpose
+    || work.scope.business_id !== scope.business_id || work.scope.work_id !== scope.work_id) return;
+
+  const saved = work.drafts.find(item => sameVersion(item, version));
+  if (!saved) return;
+  const all = comparisonRows(saved.references);
+  if (!all) return;
+  const selected = new Set(selection.cells);
+  const rows = all.filter(row => selected.has(row.cell));
+  if (!rows.length || rows.length !== selection.cells.length) return;
+
   return {
     scope: { business_id: scope.business_id, purpose: scope.purpose, work_id: scope.work_id },
     version: versionRef(saved),
@@ -87,8 +92,8 @@ const csvHeader = [
   '時期', '指標', '指標定義', '開始日時（以上）', '終了日時（未満）', 'UTCオフセット',
   '出典ID', '出典版', '所在', '取得日時', '公開日時', '利用条件', '単位', '状態', '値',
 ];
-const phaseLabel = { before: '前期', after: '後期' };
-const metricLabel = { events: 'イベント', receptions: '実受付' };
+export const phaseLabel = { before: '前期', after: '後期' };
+export const metricLabel = { events: 'イベント', receptions: '実受付' };
 
 export function formulaCandidate(value: string) {
   // 互換文字を比較用に正規化し、先頭の空白や不可視文字の後にある式の開始も確認する。

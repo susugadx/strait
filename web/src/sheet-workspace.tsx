@@ -1,6 +1,7 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { Fragment, useEffect, useState, type FormEvent } from 'react';
 import { reviewTime } from './actions.ts';
 import { ManuscriptPanel } from './manuscript-panel.tsx';
+import { ReportCheckPanel } from './report-check-panel.tsx';
 import { ReportExport } from './report-export.tsx';
 import { useOutcomeEditor } from './outcome-desk.tsx';
 import { ActionDesk, ActionSummary, useActionEditor } from './action-desk.tsx';
@@ -73,7 +74,7 @@ export function SheetWorkspace({ work, ...connection }: Connection & { work: She
   });
   const [edits, setEdits] = useState<Record<string, Edit | undefined>>({});
   const [validation, setValidation] = useState(false);
-  // 照合で出力を中止すると、再読込中に出力欄が消える。案内だけをこの仕事に残す。
+  // 照合に失敗した項目は再読込中に消える。中止の案内だけをこの仕事に残す。
   const [stopped, setStopped] = useState<string>();
   const clearStopped = () => setStopped(undefined);
   const key = editorKey(selection);
@@ -96,9 +97,9 @@ export function SheetWorkspace({ work, ...connection }: Connection & { work: She
   const [reportSelection, setReportSelection] = useState<FileReportSelection>({
     medium: 'search_console', specified: false, revisionInput: '',
   });
-  const [reportKey, setReportKey] = useState(0);
+  const [readKey, setReadKey] = useState(0);
   function reload() {
-    setReportKey(value => value + 1);
+    setReadKey(value => value + 1);
     return connection.reload();
   }
 
@@ -114,7 +115,7 @@ export function SheetWorkspace({ work, ...connection }: Connection & { work: She
     else actionEditor.discard();
   }, work);
 
-  function stopExport(operation: string) {
+  function stopWithReload(operation: string) {
     setStopped(operation);
     return refresh();
   }
@@ -184,7 +185,7 @@ export function SheetWorkspace({ work, ...connection }: Connection & { work: She
       {stopped && <p className="notice error" role="alert" data-testid="export-stopped">
         閲覧許可または資料の一致を確認できなかったため、{stopped}を中止しました。資料を確認してからやり直してください。
       </p>}
-      {acquisition && <FileReportPanel key={reportKey} token={connection.token}
+      {acquisition && <FileReportPanel key={readKey} token={connection.token}
         selection={reportSelection} onChange={setReportSelection}
         scope={{ ...work.scope, purpose: 'acquisition' }} onDenied={() => void reload()} />}
       <div className="desk-grid">
@@ -200,7 +201,7 @@ export function SheetWorkspace({ work, ...connection }: Connection & { work: She
             <UnitDownload key={JSON.stringify([work.scope, key, viewingOriginal, sourceRefs(displayed)])}
               work={work} version={viewingOriginal && saved ? versionRef(saved) : undefined}
               token={connection.token} frozen={frozen} onCheck={clearStopped}
-              onMismatch={() => stopExport('単価CSVの保存')} />}
+              onMismatch={() => stopWithReload('単価CSVの保存')} />}
           {!available && <p className="archived">
             選んだ版の資料を確認できません。保存済みの一覧から選び直してください。
             {!waiting && '新規作成にも切り替えられます。'}
@@ -278,11 +279,17 @@ export function SheetWorkspace({ work, ...connection }: Connection & { work: She
                 {archived && <p className="archived">以前の保存版を表示しています。改訂するには最新の保存版を選んでください。</p>}
                 {fields[kind].map(field => {
                   const value = (!archived ? edit?.text[field] : undefined) ?? fieldText(field, saved?.draft);
-                  return <label key={field}>{label(kind, field)}
-                    <textarea id={field} name={field} value={value} disabled={frozen} readOnly={archived || (waiting && !saved)}
-                      rows={field === 'body' ? 6 : 2} aria-invalid={!archived && validation && !validText(value)}
-                      onChange={event => update({ [field]: event.target.value })} />
-                  </label>;
+                  return <Fragment key={field}>
+                    <label>{label(kind, field)}
+                      <textarea id={field} name={field} value={value} disabled={frozen} readOnly={archived || (waiting && !saved)}
+                        rows={field === 'body' ? 6 : 2} aria-invalid={!archived && validation && !validText(value)}
+                        onChange={event => update({ [field]: event.target.value })} />
+                    </label>
+                    {field === 'body' && !acquisition && kind === 'report' && !archived &&
+                      <ReportCheckPanel key={readKey} work={work} selection={selection} edit={edit}
+                        available={!!refs?.comparison} token={connection.token} frozen={frozen} onCheck={clearStopped}
+                        onMismatch={() => stopWithReload('件数の照合')} />}
+                  </Fragment>;
                 })}
                 {!archived && validation && <p className="validation" role="alert">すべての欄に内容を入力してください。</p>}
                 {!archived && <button type="submit" data-testid="save-draft" className="button primary save" disabled={frozen || !refs}>
@@ -330,10 +337,10 @@ export function SheetWorkspace({ work, ...connection }: Connection & { work: She
         </section>
         {!frozen && saved && acquisition && <ManuscriptPanel key={key} token={connection.token}
           work={work} saved={saved} frozen={frozen} onCheck={clearStopped}
-          onMismatch={() => stopExport('原稿の出力')} />}
+          onMismatch={() => stopWithReload('原稿の出力')} />}
         {!frozen && saved && kind === 'report' && <ReportExport key={key} token={connection.token}
           work={work} saved={saved} frozen={frozen} onCheck={clearStopped}
-          onMismatch={() => stopExport('比較データの出力')} />}
+          onMismatch={() => stopWithReload('比較データの出力')} />}
       </div>
     </div>}
   </Shell>;
