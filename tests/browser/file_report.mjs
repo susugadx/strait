@@ -49,6 +49,7 @@ async function countAt(panel, date, label, value, finality) {
 }
 
 async function noReport(panel) {
+  assert.equal(await panel.getByTestId('file-comparison').count(), 0);
   assert.equal(await panel.getByText('出典 ID・版', { exact: true }).count(), 0);
   assert.equal(await panel.getByLabel('観測日（UTC）', { exact: true }).count(), 0);
 }
@@ -90,15 +91,43 @@ async function releaseReport(page) {
   });
 }
 
+async function recordFollowUp(page, draft, plan) {
+  const desk = page.getByTestId('action-desk');
+  assert.equal(await desk.getAttribute('data-artifact-id'), draft.artifact_id);
+  assert.equal(await desk.getAttribute('data-revision'), String(draft.revision + 1));
+  await desk.getByTestId('new-action').click();
+  await desk.locator('#disposition').selectOption('accepted');
+  await desk.locator('#action-note').fill(plan.performed);
+  await desk.locator('#performed-at').fill('2025-02-01T10:00');
+  await desk.locator('#review-at').fill('2025-02-08T10:00');
+  await desk.getByTestId('save-action').click();
+  const item = desk.getByTestId('action-item');
+  await item.getByText(plan.performed, { exact: true }).waitFor();
+  assert.equal(await item.getByTestId('outcome-event').count(), 0);
+  await item.getByTestId('outcome-new').click();
+  const form = item.getByTestId('outcome-form');
+  await form.locator('[name="metric"]').selectOption('visits');
+  await form.locator('[name="status"]').selectOption('final');
+  for (const [name, value] of Object.entries({
+    start: '2025-02-01T10:00', end: '2025-02-08T10:00', zone: '+09:00', value: '0', note: plan.observation,
+  })) await form.locator('[name="' + name + '"]').fill(value);
+  await form.getByTestId('outcome-save').click();
+  const event = item.getByTestId('outcome-event');
+  await event.getByText(plan.observation, { exact: true }).waitFor();
+  assert.match(await event.innerText(), /確定/u);
+  assert.match(await event.innerText(), /0\s*件/u);
+}
+
 const browser = await chromium.launch({
   executablePath: process.env.STRAIT_CHROMIUM, args: ['--disable-background-networking', '--no-proxy-server'],
 });
 try {
-  const { origin, token, scope, draft, draft_body } = await checkpoint('open');
-  const context = await browser.newContext({ viewport: { width: 375, height: 812 }, serviceWorkers: 'block' });
+  const { origin, token, scope, draft, draft_body, plan } = await checkpoint('open');
+  const context = await browser.newContext({ viewport: { width: 375, height: 812 }, timezoneId: 'Asia/Tokyo', serviceWorkers: 'block' });
   const reports = [];
   const unexpected = [];
   let revisions = 0;
+  const followUp = [];
   await context.route('**/*', route => {
     const request = route.request();
     const url = new URL(request.url());
@@ -112,6 +141,10 @@ try {
           const change = request.postDataJSON();
           if (change.target.mode === 'revise' && change.target.artifact_id === draft.artifact_id
             && change.target.revision === draft.revision && ++revisions === 1) return route.continue();
+        }
+        if (url.pathname === ['/api/action', '/api/outcome'][followUp.length]) {
+          followUp.push(request.postDataJSON().operation);
+          return route.continue();
         }
         if (url.pathname === reportPath) {
           reports.push(request.postDataJSON());
@@ -176,6 +209,18 @@ try {
   await observation(panel, third).getByText('𠮷'.repeat(256), { exact: true }).waitFor();
   await widthFits(page, panel);
 
+  await panel.getByTestId('file-comparison-toggle').click();
+  const terms = panel.getByTestId('file-comparison-details');
+  await terms.getByRole('button', { name: /架空,地域/ }).click();
+  await terms.getByText('4 件（暫定）', { exact: true }).waitFor();
+  await terms.getByText('明細行なし', { exact: true }).waitFor();
+  await panel.getByTestId('file-comparison-after-end').fill(third);
+  await panel.getByTestId('file-comparison-after-start').fill(third);
+  await terms.getByRole('searchbox', { name: '検索語で絞り込む' }).fill('𠮷');
+  await terms.getByRole('button', { name: /𠮷/ }).click();
+  await terms.getByText('欠測', { exact: true }).waitFor();
+  await widthFits(page, panel);
+
   const edited = draft_body + '（確認中）';
   await article.fill(edited);
   await Promise.all([
@@ -200,6 +245,9 @@ try {
   const ga4 = await readReport(page, panel, scope, 'ga4');
   await checkProvenance(panel, ga4, 1);
   await countAt(panel, first, views, '12', '確定');
+  await panel.getByTestId('file-comparison-toggle').click();
+  await panel.getByTestId('file-comparison-views').getByText('−12 件', { exact: true }).waitFor();
+  assert.equal(await panel.getByTestId('file-comparison-ctr').count(), 0);
   await releaseReport(page);
   await countAt(panel, first, views, '12', '確定');
   assert.equal(await panel.getByText(clicks, { exact: true }).count(), 0, '切替前の検索実績が復活しました');
@@ -215,6 +263,7 @@ try {
   await revision.fill('1');
   await readReport(page, panel, scope, 'ga4', 1);
   await countAt(panel, first, views, '12', '確定');
+  for (const field of ['theme', 'rationale', 'metric']) await page.locator('#' + field).fill(plan[field]);
   await page.getByTestId('save-draft').click();
   await page.locator(`[data-testid="saved-draft"][data-artifact-id="${draft.artifact_id}"][data-revision="${draft.revision + 1}"]`).waitFor();
   assert.equal(revisions, 1);
@@ -230,6 +279,9 @@ try {
   await noReport(panel);
   await readReport(page, panel, scope, 'search_console');
   await countAt(panel, first, clicks, '6', '確定');
+  await panel.getByTestId('file-comparison-toggle').click();
+  await panel.getByTestId('file-comparison-clicks').getByText('保留（欠測）', { exact: true }).waitFor();
+  assert.equal(await panel.locator('.file-comparison-track').count(), 0);
   await checkpoint('before-extra-revoke');
   await checkpoint('extra-revoked');
   await readReport(page, panel, scope, 'search_console', undefined, 'unavailable');
@@ -239,6 +291,12 @@ try {
   assert.equal(await article.inputValue(), edited, '実績だけの撤回で改訂した原稿が消えました');
 
   await medium.selectOption('ga4');
+  const checks = reports.length;
+  assert.deepEqual(followUp, []);
+  await recordFollowUp(page, draft, plan);
+  assert.deepEqual(followUp, ['record_action', 'record_outcome']);
+  assert.equal(reports.length, checks, '施策や結果の記録で実績を自動照会しました');
+  await noReport(panel);
   await readReport(page, panel, scope, 'ga4');
   await countAt(panel, first, views, '12', '確定');
   await checkpoint('before-work-revoke');

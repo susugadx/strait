@@ -86,7 +86,7 @@ git check-ignore -v -- .env.local data/sample.csv secrets/example.key backups/te
 
 [実績ファイルの保存](docs/file-report-store.md)では自社集客の出典ごとに、版の再送と訂正、取込・閲覧の許可の撤回と再発行、待機中の期限切れを隔離 DB で確認する。
 
-[日別実績の照会](docs/file-report-web.md)では Python の取込と DB の版、HTTP 応答、375 px のブラウザー表示を同じ入力で照合する。追加閲覧だけの撤回と仕事全体の撤回、媒体切替後に届く旧応答を別々に確認する。
+[日別実績の照会](docs/file-report-web.md)では Python の取込と DB の版、HTTP 応答、375 px のブラウザー表示を同じ入力で照合する。追加閲覧だけの撤回と仕事全体の撤回、媒体切替後に届く旧応答を別々に確認する。[期間比較](docs/file-comparison.md)は同じ試験で、比較から外れる日、実測0、欠測、合計から求めたクリック率と日別の根拠を照合する。
 
 [改善依頼の往復](docs/repair-trial.md)は架空の列変更だけで試す。同じ返答で旧設定の追試失敗と修正候補の追試成功を分け、再取込まで確認する。応答を設定や実行命令に使わない。
 

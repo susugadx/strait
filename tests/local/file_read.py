@@ -33,9 +33,9 @@ UNAVAILABLE = {"status": "error", "code": "unavailable"}
 INVALID = {"status": "error", "code": "invalid_input"}
 
 
-def encode(csv, source, medium, revision, acquired, finality):
+def encode(csv, source, medium, revision, acquired, finality, *, end=db.END):
     report = FileReport(Scope(db.BUSINESS, "acquisition", db.WORK, "JP"), "example", medium,
-                        Period(date.fromisoformat(db.START), date.fromisoformat(db.END)), source)
+                        Period(date.fromisoformat(db.START), date.fromisoformat(end)), source)
 
     # 取込ライブラリには架空の操作許可だけを渡す。DB は実際の発行番号を別に照合する。
     def import_only(candidate, operation):
