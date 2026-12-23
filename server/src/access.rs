@@ -74,7 +74,17 @@ pub(super) async fn current_permission(
         Operation::RequestResearch => "request_research",
         _ => return Ok(None),
     };
-    let (name, requested_purpose) = purpose(scope.purpose)?;
+    // 探索の読み書きは専用の Web 入口に限る。三業務の下書き保存には渡さない。
+    let (name, requested_purpose) = if scope.purpose == Purpose::Exploration {
+        if session.entry != Entry::Web
+            || !matches!(operation, Operation::ReadWork | Operation::SaveDraft)
+        {
+            return Ok(None);
+        }
+        ("exploration", policy::Purpose::Exploration)
+    } else {
+        purpose(scope.purpose)?
+    };
     let work = uuid(scope.work_id);
     let actor = Uuid::from_u128(session.actor_id.get());
     let business = Uuid::from_u128(session.selected_business_id.get());

@@ -81,6 +81,7 @@ impl Context {
                 Err(env::VarError::NotPresent) => Purpose::Sales,
                 Ok("acquisition") => Purpose::Acquisition,
                 Ok("client_operations") => Purpose::ClientOperations,
+                Ok("exploration") if entry == Entry::Web => Purpose::Exploration,
                 _ => return Err(ErrorCode::Denied),
             },
             work_id: id("STRAIT_WORK_ID")?,
@@ -177,11 +178,15 @@ pub async fn execute_local(entry: Entry, input: &[u8]) -> Response {
 pub async fn execute_work(entry: Entry, input: &[u8]) -> serde_json::Value {
     let call = async {
         let ctx = Context::load(entry)?;
-        if ctx.scope.purpose == Purpose::Sales {
-            let response = ctx.run(Request::from_json(input)?).await?;
-            serde_json::to_value(response).map_err(|_| ErrorCode::Unavailable)
-        } else {
-            crate::folio::execute(&ctx, input).await
+        match ctx.scope.purpose {
+            Purpose::Sales => {
+                let response = ctx.run(Request::from_json(input)?).await?;
+                serde_json::to_value(response).map_err(|_| ErrorCode::Unavailable)
+            }
+            Purpose::Exploration => crate::exploration::execute(&ctx, input).await,
+            Purpose::Acquisition | Purpose::ClientOperations => {
+                crate::folio::execute(&ctx, input).await
+            }
         }
     };
     tokio::time::timeout(Duration::from_secs(12), call)
