@@ -1,5 +1,6 @@
 //! 受け付けた一実行をメモリ上で進める。接続、永続化、再送の受付は行わない。
 mod access;
+pub mod aggregate;
 mod evidence;
 pub mod progress;
 pub mod sources;
