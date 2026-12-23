@@ -2,6 +2,7 @@ mod access;
 mod action;
 mod contact;
 mod discover;
+mod exploration;
 mod file_report;
 mod folio;
 mod intake;
