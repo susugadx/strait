@@ -10,3 +10,6 @@ strait-contract = { path = "../strait-contract" }
 strait-policy = { path = "../strait-policy" }
 uuid = "1.23.3"
 strait-ranking = { path = "../strait-ranking" }
+
+[dev-dependencies]
+serde_json = "1.0.157"

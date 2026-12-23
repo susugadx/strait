@@ -63,6 +63,12 @@ jobs:
             cargo fmt --manifest-path "$manifest" --all --check
             cargo test --locked --manifest-path "$manifest"
           done
+      - name: Compare simulated answers under the same conditions
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked --offline --manifest-path crates/strait-research/Cargo.toml --example paired_trial
+          python3.12 -B tests/local/paired_trial.py "$PWD/crates/strait-research/target/debug/examples/paired_trial"
       - name: Test local work over HTTP, MCP and PostgreSQL
         shell: bash
         run: |

@@ -194,6 +194,7 @@ dependencies = [
 name = "strait-research"
 version = "0.1.0"
 dependencies = [
+ "serde_json",
  "strait-contract",
  "strait-policy",
  "strait-ranking",
