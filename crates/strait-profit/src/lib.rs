@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::num::{NonZeroU32, NonZeroU128};
 
+pub mod cohort;
 mod metrics;
 pub use metrics::{Fraction, Metric, Metrics};
 
@@ -213,8 +214,7 @@ fn allocate(
         .collect())
 }
 
-/// 金額・原価・工数は採用案件単位で集計する。接点への配分は金額のみの別集計。
-pub fn calculate(query: Query, entries: &[Entry]) -> Result<Report<'_>, Error> {
+fn validate_query(query: Query) -> Result<(), Error> {
     if query.start_day >= query.end_day || query.utc_offset_minutes.unsigned_abs() > 14 * 60 {
         return Err(Error::InvalidPeriod);
     }
@@ -222,6 +222,12 @@ pub fn calculate(query: Query, entries: &[Entry]) -> Result<Report<'_>, Error> {
         return Err(Error::InvalidDayLength);
     }
 
+    Ok(())
+}
+
+/// 金額・原価・工数は採用案件単位で集計する。接点への配分は金額のみの別集計。
+pub fn calculate(query: Query, entries: &[Entry]) -> Result<Report<'_>, Error> {
+    validate_query(query)?;
     let selected = latest(query, entries)?;
     let mut details = Vec::with_capacity(selected.len());
     let mut by_channel = BTreeMap::<_, i128>::new();
