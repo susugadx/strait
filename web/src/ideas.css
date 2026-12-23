@@ -1,0 +1,78 @@
+.ideas { display: grid; gap: 16px; max-width: 1040px; margin-inline: auto; }
+.ideas-header { min-height: auto; flex-wrap: wrap; }
+.ideas-header p { margin-bottom: 0; }
+.ideas-panel { padding: clamp(15px, 2.3vw, 24px); overflow-wrap: anywhere; }
+.ideas-panel h2, .ideas-panel h3, .ideas-inputs legend { color: var(--navy); font-weight: 750; }
+.ideas-panel h2 { font-size: 18px; }
+.ideas-question { margin: 6px 0; font-size: 16px; font-weight: 650; white-space: pre-wrap; }
+.ideas-meta { color: var(--muted); font-size: 12px; }
+.ideas-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.ideas-comparison { margin-top: 14px; }
+.ideas-options { margin-top: 8px; }
+.ideas-options > li { min-width: 0; }
+.ideas-options button { display: grid; gap: 4px; }
+.ideas-comparison-details {
+  display: grid;
+  grid-template-columns: minmax(0, 6em) minmax(0, 1fr);
+  align-items: baseline;
+  gap: 6px 8px;
+  margin-top: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--rule);
+  border-radius: 11px;
+  background: #f6f9ff;
+  font-size: 13px;
+}
+.ideas-comparison-details dt { color: #214568; font-weight: 680; }
+.ideas-comparison-details dd { min-width: 0; white-space: pre-wrap; }
+.ideas-card-proposal { color: #234364; white-space: pre-wrap; }
+.ideas-version { display: grid; gap: 3px; width: min(100%, 220px); margin-top: 12px; font-size: 13px; font-weight: 680; }
+.ideas-details { display: grid; grid-template-columns: minmax(105px, max-content) minmax(0, 1fr); gap: 6px 14px; margin: 12px 0; font-size: 13px; }
+.ideas-details dt { color: #214568; font-weight: 680; }
+.ideas-details dd { min-width: 0; white-space: pre-wrap; }
+.ideas-details dd > details { white-space: normal; }
+.ideas-changes { margin-top: 10px; }
+.ideas-changes > p, .ideas-changes h3 { margin: 9px 0 4px; }
+.ideas-changes > div > dl { gap: 6px; }
+.ideas-changes > div > dl > div {
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  font-size: 13px;
+}
+.ideas-changes > div > dl > div:last-child { background: #f1f6ff; }
+.ideas-changes dt { color: var(--navy); font-weight: 680; }
+.ideas-changes dd { min-width: 0; white-space: pre-wrap; }
+.ideas-changes details { white-space: normal; }
+.ideas-changes .ideas-details { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+.ideas-history { padding-top: 12px; border-top: 1px solid var(--rule); }
+.ideas-results, .ideas-sources ul { display: grid; gap: 8px; margin-top: 8px; }
+.ideas-results > li, .ideas-sources li { min-width: 0; padding: 10px 12px; border: 1px solid var(--rule); border-radius: 10px; }
+.ideas-review-reason { margin-block: 3px 8px; white-space: pre-wrap; }
+.button.ideas-review-target { display: inline-block; max-width: 100%; text-align: left; }
+.ideas-sources { margin-top: 5px; color: #29548a; font-size: 12px; }
+.ideas-sources summary { cursor: pointer; }
+.ideas-sources .ideas-details { margin-bottom: 0; }
+.ideas-history > .ideas-controls { margin-top: 9px; }
+.ideas-figures, .ideas-amount { display: grid; align-items: start; gap: 10px; }
+.ideas-figures { grid-template-columns: minmax(0, 1fr); }
+.ideas-amount { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+.ideas .draft-form .ideas-figures label { min-width: 0; margin-top: 0; }
+@media (min-width: 960px) {
+  .ideas-figures { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+.ideas-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.ideas .notice { margin: 0; }
+.ideas-inputs { display: grid; gap: 8px; min-inline-size: 0; }
+.ideas-inputs > .button { justify-self: start; }
+.ideas-option-input { padding: 9px 12px 12px; border: 1px solid var(--rule); border-radius: 10px; }
+.ideas-option-input legend { padding-inline: 4px; }
+.ideas :where(input, textarea, select) { min-height: 42px; }
+
+@media (max-width: 620px) {
+  .ideas-two { grid-template-columns: minmax(0, 1fr); }
+  .ideas-details { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .ideas-details dd:not(:last-child) { margin-bottom: 5px; }
+  .ideas .button { min-height: 44px; }
+}

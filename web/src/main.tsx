@@ -5,9 +5,11 @@ import { ApiError, readContacts, readContext, readToken, readWork } from './api.
 import { Workspace, Shell } from './workspace.tsx';
 import { SheetWorkspace } from './sheet-workspace.tsx';
 import { ReadDenied } from './read-access.ts';
+import { readIdeas } from './ideas.ts';
+import { IdeaWorkspace } from './idea-workspace.tsx';
 import './styles.css';
 
-const titles = { acquisition: '自社集客', client_operations: '顧客運用', sales: '営業先の比較' };
+const titles = { acquisition: '自社集客', client_operations: '顧客運用', sales: '営業先の比較', exploration: '事業案の比較' };
 
 function DeniedWork() {
   return <Shell title="仕事を開く"><div className="state-panel" role="alert"><h1>この仕事を開けません</h1><p>アクセス権限を確認してください。</p></div></Shell>;
@@ -32,6 +34,7 @@ function Desk({ token }: { token: string }) {
     networkMode: 'always',
     queryFn: async ({ signal }) => {
       const { scope, researchDemo } = await readContext(token, signal);
+      if (scope.purpose === 'exploration') return { ideas: await readIdeas(token, scope, signal) };
       if (scope.purpose !== 'sales') return { sheet: await readWork(token, scope, signal) };
       const [work, contacts] = await Promise.all([
         readWork(token, scope, signal),
@@ -41,7 +44,8 @@ function Desk({ token }: { token: string }) {
     },
   });
 
-  const purpose = query.isError ? undefined : query.data?.sheet?.scope.purpose ?? query.data?.work?.scope.purpose;
+  const purpose = query.isError ? undefined : query.data?.ideas?.scope.purpose
+    ?? query.data?.sheet?.scope.purpose ?? query.data?.work?.scope.purpose;
   const denied = query.error instanceof ApiError && query.error.code === 'denied';
   if (denied) return <DeniedWork />;
   if (query.isError && !query.data) {
@@ -54,11 +58,19 @@ function Desk({ token }: { token: string }) {
     return <Shell title="仕事を開く"><div className="state-panel" role="status">仕事を読み込んでいます…</div></Shell>;
   }
 
-  const { work, contacts, sheet } = query.data;
-  const scope = (sheet ?? work).scope;
+  const { work, contacts, sheet, ideas } = query.data;
+  const scope = (ideas ?? sheet ?? work).scope;
   const key = `${scope.business_id}/${scope.purpose}/${scope.work_id}`;
   const activity = query.isFetching ? 'refreshing' : query.isError ? 'unavailable' : undefined;
   const reload = () => query.refetch();
+  if (ideas) {
+    return <OpenWork key={key} purpose={purpose}>
+      <IdeaWorkspace token={token} work={ideas} activity={activity} reload={async () => {
+        const result = await reload();
+        return result.isSuccess ? result.data.ideas : undefined;
+      }} />
+    </OpenWork>;
+  }
   return <OpenWork key={key} purpose={purpose}>
     {sheet
       ? <SheetWorkspace token={token} work={sheet} activity={activity} reload={reload} />

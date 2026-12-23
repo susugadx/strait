@@ -90,12 +90,18 @@ async function post(token: string, path: '/api/context' | OperationPath, input: 
   return body;
 }
 
-type DeskScope = Scope | Scope<SheetPurpose>;
+type DraftScope = Scope | Scope<SheetPurpose>;
+type DeskScope = DraftScope | Scope<'exploration'>;
 
 function isScope(value: unknown): value is DeskScope {
   const scope = asRecord(value);
-  return (scope?.purpose === 'sales' || scope?.purpose === 'acquisition' || scope?.purpose === 'client_operations')
+  return (scope?.purpose === 'sales' || scope?.purpose === 'acquisition' || scope?.purpose === 'client_operations'
+    || scope?.purpose === 'exploration')
     && isId(scope.business_id) && isId(scope.work_id);
+}
+
+function isDraftScope(value: unknown): value is DraftScope {
+  return isScope(value) && value.purpose !== 'exploration';
 }
 
 export function matchesScope(value: unknown, scope: DeskScope): boolean {
@@ -123,7 +129,8 @@ export async function readContext(token: string, signal?: AbortSignal): Promise<
 
 export function readWork(token: string, scope: Scope, signal?: AbortSignal): Promise<Work>;
 export function readWork(token: string, scope: Scope<SheetPurpose>, signal?: AbortSignal): Promise<SheetWork>;
-export async function readWork(token: string, scope: DeskScope, signal?: AbortSignal): Promise<Work | SheetWork> {
+export async function readWork(token: string, scope: DraftScope, signal?: AbortSignal): Promise<Work | SheetWork> {
+  if (!isDraftScope(scope)) return unavailable();
   const result = await resultOf(token, '/api/work', { operation: 'read_work', scope }, signal);
   if (result?.operation !== 'read_work' || !matchesScope(result.scope, scope)) {
     return unavailable();
@@ -136,6 +143,7 @@ export async function readWork(token: string, scope: DeskScope, signal?: AbortSi
 }
 
 export async function saveDraft(token: string, request: SaveDraft | SheetSave): Promise<Version> {
+  if (!isDraftScope(request.scope)) return unavailable();
   const result = await resultOf(token, '/api/work', request);
   if (result?.operation !== 'save_draft' || !matchesScope(result.scope, request.scope)
     || result.request_id !== request.request_id || !isId(result.artifact_id)) {
