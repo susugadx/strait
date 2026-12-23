@@ -1,0 +1,18 @@
+.period-export {
+  margin: 12px 0;
+  color: var(--navy);
+  overflow-wrap: anywhere;
+}
+
+.period-export canvas {
+  display: block;
+  width: 100%;
+  max-width: 760px;
+  height: auto;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+}
+
+.period-export canvas[hidden] { display: none; }
+.period-export p { margin: 6px 0; font-size: 13px; }
+.period-export-buttons { display: flex; flex-wrap: wrap; gap: 6px; }

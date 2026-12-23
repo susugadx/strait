@@ -1,5 +1,6 @@
 // 期間の選択と日別の照合は、初回に読んだ版だけを使う。
 import assert from 'node:assert/strict';
+import { saveProvisionalViews, saveSearchComparison } from './file_period.mjs';
 import { createRequire } from 'node:module';
 import { createInterface } from 'node:readline';
 
@@ -97,6 +98,9 @@ try {
   assert.equal(await labels.count(), 10);
   assert.equal(await field('views').getByText('96 件', { exact: true }).count(), 2);
   assert.deepEqual(reports.splice(0), [{ operation: 'read_file_report', scope, medium: 'ga4' }]);
+  await saveProvisionalViews(page, panel, scope);
+  const prior = { operation: 'read_file_report', scope, medium: 'ga4', revision: 1 };
+  assert.deepEqual(reports.splice(0), [prior, prior, prior, prior, prior]);
   await medium.selectOption('search_console');
   assert.equal(await items.count(), 0);
   await check.click();
@@ -152,13 +156,9 @@ try {
   await field('ctr').getByText('+10 ポイント', { exact: true }).waitFor();
   const request = { operation: 'read_file_report', scope, medium: 'search_console' };
   assert.deepEqual(reports, [request]);
-  await checkpoint('checked');
-  await checkpoint('revoked');
-  await check.click();
-  await panel.getByText('実績を表示できません。', { exact: true }).waitFor();
+  await saveSearchComparison(page, panel, request, reports, checkpoint);
   assert.equal(await panel.getByTestId('file-comparison').count(), 0);
   assert.equal(await day.count(), 0);
-  assert.deepEqual(reports, [request, request]);
   assert.deepEqual(unexpected, []);
   await context.close();
 } finally {

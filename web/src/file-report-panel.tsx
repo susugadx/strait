@@ -3,6 +3,7 @@ import { ApiError } from './api.ts';
 import type { Scope } from './contract.ts';
 import { adjacentFileDay, fileRevision, isFileDayInPeriod, readFileReport,
   type FileDay, type FileMedium, type FileReportResult } from './file-report.ts';
+import type { PeriodAccess } from './file-period-export.tsx';
 import { FileComparison } from './file-comparison-panel.tsx';
 import './file-report.css';
 
@@ -108,11 +109,15 @@ export function FileReportPanel({ token, scope, selection, onChange, onDenied }:
       版番号は1から2,147,483,647までの整数で入力してください。
     </p>}
     {status.kind === 'unavailable' && <p className="validation" role="alert">実績を表示できません。</p>}
-    {status.kind === 'ready' && <FileReportView result={status.result} />}
+    {status.kind === 'ready' && <FileReportView result={status.result}
+      token={token} scope={scope} onUnavailable={error => {
+        setStatus({ kind: 'unavailable' });
+        if (error instanceof ApiError && error.code === 'denied') onDenied();
+      }} />}
   </section>;
 }
 
-function FileReportView({ result }: { result: FileReportResult }) {
+function FileReportView({ result, ...access }: { result: FileReportResult } & PeriodAccess) {
   const { report, acquired_at, available_at } = result;
   const [day, setDay] = useState(report.period_start);
   const daily = useRef<HTMLDivElement>(null);
@@ -148,7 +153,7 @@ function FileReportView({ result }: { result: FileReportResult }) {
       <dt>取得日時（UTC）</dt><dd><FileTime stamp={acquired_at} /></dd>
       <dt>利用開始日時（UTC）</dt><dd><FileTime stamp={available_at} /></dd>
     </dl>
-    <FileComparison result={result} onDay={openDay} />
+    <FileComparison {...access} result={result} onDay={openDay} />
     <div className="file-report-days">
       <label>観測日（UTC）
         <input type="date" min={report.period_start} max={report.period_end} value={day}

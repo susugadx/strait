@@ -1,17 +1,18 @@
 import { useId, useState } from 'react';
 import type { FileReportResult } from './file-report.ts';
 import { compareFileDetails, orderedDetails, type DetailChange, type DetailOrder,
-  compareFileReport, formatComparisonPercent, initialComparisonPeriods, type ComparisonIssue,
-  type ComparisonMetric, type ComparisonPeriods, type Fraction, type PeriodCount, type PeriodRate } from './file-comparison.ts';
+  compareFileReport, initialComparisonPeriods, type ComparisonIssue,
+  type ComparisonMetric, type ComparisonPeriods } from './file-comparison.ts';
+import { presentFileMetric } from './file-comparison-display.ts';
+import { FilePeriodExport, type PeriodAccess } from './file-period-export.tsx';
 import './file-comparison.css';
 
-interface Props {
+interface Props extends PeriodAccess {
   result: FileReportResult;
   onDay: (day: string) => void;
 }
 
 const periods = { before: '前期', after: '後期' };
-const metricNames = { clicks: 'クリック数', impressions: '検索の表示回数', views: 'ページ閲覧数', ctr: 'クリック率（CTR）' };
 const issues: Record<ComparisonIssue, string> = {
   'too-short': '比較には観測期間が2日以上必要です。',
   'invalid-day': '観測期間内で、前期と後期の開始日・終了日をすべて指定してください。',
@@ -19,32 +20,19 @@ const issues: Record<ComparisonIssue, string> = {
   overlap: '前期の終了日より後に後期を始めてください。',
   'different-length': '前期と後期を同じ日数にしてください。',
 };
-const countReasons: Record<Extract<PeriodCount, { kind: 'pending' }>['reasons'][number], string> = {
-  'no-day': '日付の行なし',
-  'no-metric': '総計行なし',
-  missing: '欠測',
-  provisional: '暫定',
-};
-const rateReasons: Record<Extract<PeriodRate, { kind: 'pending' }>['reason'], string> = {
-  incomplete: 'クリック数と表示回数の確定値が不足',
-  'zero-impressions': '期間の表示回数が0',
-  'clicks-without-impressions': '表示0でクリックのある日を含む',
-};
-const numbers = new Intl.NumberFormat('ja-JP');
-
-export function FileComparison({ result, onDay }: Props) {
+export function FileComparison({ result, onDay, ...access }: Props) {
   const { medium, source_id, revision } = result.report;
   const defaults = initialComparisonPeriods(result);
   return <details className="file-comparison" data-testid="file-comparison" key={medium + ':' + source_id + ':' + revision}>
     <summary data-testid="file-comparison-toggle">期間を比較</summary>
     {defaults === null ? <p>{issues['too-short']}</p>
-      : <ComparisonBody result={result} initial={defaults} onDay={onDay} />}
+      : <ComparisonBody {...access} result={result} initial={defaults} onDay={onDay} />}
   </details>;
 }
 
 type Side = keyof ComparisonPeriods;
 
-function ComparisonBody({ result, initial, onDay }: Props & { initial: ComparisonPeriods }) {
+function ComparisonBody({ result, initial, onDay, ...access }: Props & { initial: ComparisonPeriods }) {
   const errorId = useId();
   const [selected, setSelected] = useState(initial);
   const outcome = compareFileReport(result, selected);
@@ -85,6 +73,7 @@ function ComparisonBody({ result, initial, onDay }: Props & { initial: Compariso
       </div>
       <ComparedDetails key={'details:' + JSON.stringify(selected)} ranges={outcome} changes={compareFileDetails(result, outcome)}
         search={result.report.medium === 'search_console'} />
+      <FilePeriodExport {...access} key={JSON.stringify(selected)} result={result} periods={selected} />
       <div className="file-comparison-days">
         <DayChoice side="before" days={outcome.beforeDays} onDay={onDay}
           key={selected.before.start + ':' + selected.before.end} />
@@ -213,64 +202,25 @@ function DayChoice({ side, days, onDay }: { side: Side; days: string[]; onDay: P
   </div>;
 }
 
-type Reading = { value: Fraction; text: string } | { value: null; text: string };
-
-function countReading(value: PeriodCount, metric: 'clicks' | 'impressions' | 'views'): Reading {
-  if (value.kind === 'confirmed') {
-    return { value: { numerator: value.value, denominator: 1n }, text: numbers.format(value.value) + ' 件' };
-  }
-  const reasons = value.reasons.map(reason => reason === 'no-metric' && metric === 'impressions'
-    ? '表示回数の列なし' : countReasons[reason]);
-  return { value: null, text: '保留（' + reasons.join('・') + '）' };
-}
-
-function rateReading(value: PeriodRate): Reading {
-  return value.kind === 'confirmed' ? { value: value.value, text: formatComparisonPercent(value.value) + '%' }
-    : { value: null, text: '保留（' + rateReasons[value.reason] + '）' };
-}
-
-function barWidths(before: Fraction, after: Fraction): [number, number] {
-  const first = before.numerator * after.denominator;
-  const second = after.numerator * before.denominator;
-  const max = first > second ? first : second;
-  if (max === 0n) return [0, 0];
-  // 変換後の整数は0〜1000に収まる。描画幅だけを小数第1位までに丸める。
-  const width = (value: bigint) => value === 0n ? 0 : Math.max(0.1, Number((value * 1000n + max / 2n) / max) / 10);
-  return [width(first), width(second)];
-}
-
-function signedCount(delta: bigint): string {
-  if (delta > 0n) return '+' + numbers.format(delta);
-  if (delta < 0n) return '−' + numbers.format(-delta);
-  return '0';
-}
-
 function MetricCard({ comparison }: { comparison: ComparisonMetric }) {
-  const { metric, delta } = comparison;
-  const before = metric === 'ctr' ? rateReading(comparison.before) : countReading(comparison.before, metric);
-  const after = metric === 'ctr' ? rateReading(comparison.after) : countReading(comparison.after, metric);
-  const widths = before.value !== null && after.value !== null ? barWidths(before.value, after.value) : null;
-  const change = delta === null ? '保留' : typeof delta === 'bigint'
-    ? signedCount(delta) + ' 件' : formatComparisonPercent(delta, true) + ' ポイント';
+  const { metric } = comparison;
+  const { label, before, after, change, widths, relative } = presentFileMetric(comparison);
 
   return <section className="file-comparison-metric" data-testid={'file-comparison-' + metric}>
-    <h3>{metricNames[metric]}</h3>
+    <h3>{label}</h3>
     <dl>
-      <dt>前期</dt><dd>{before.text}
+      <dt>前期</dt><dd>{before}
         {widths !== null && <span className="file-comparison-track" aria-hidden="true">
           <span style={{ width: widths[0] + '%', minWidth: widths[0] ? 1 : 0 }} />
         </span>}
       </dd>
-      <dt>後期</dt><dd>{after.text}
+      <dt>後期</dt><dd>{after}
         {widths !== null && <span className="file-comparison-track file-comparison-track-after" aria-hidden="true">
           <span style={{ width: widths[1] + '%', minWidth: widths[1] ? 1 : 0 }} />
         </span>}
       </dd>
       <dt>増減</dt><dd>{change}</dd>
-      {(metric === 'clicks' || metric === 'views') && <><dt>前期比</dt>
-        <dd>{comparison.relative !== null ? formatComparisonPercent(comparison.relative, true) + '%'
-          : before.value?.numerator === 0n ? '保留（前期0件）' : '保留'}</dd>
-      </>}
+      {relative !== null && <><dt>前期比</dt><dd>{relative}</dd></>}
     </dl>
   </section>;
 }

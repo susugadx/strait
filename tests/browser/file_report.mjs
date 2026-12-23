@@ -1,5 +1,6 @@
 // 隔離環境の一時キーは標準入力から受け取る。
 import assert from 'node:assert/strict';
+import { savePageDetails } from './file_period.mjs';
 import { createRequire } from 'node:module';
 import { createInterface } from 'node:readline';
 
@@ -249,6 +250,7 @@ try {
   await panel.getByTestId('file-comparison-views').getByText('−12 件', { exact: true }).waitFor();
   assert.equal(await panel.getByTestId('file-comparison-ctr').count(), 0);
   await releaseReport(page);
+  await savePageDetails(page, panel, scope, ga4.available_at);
   await countAt(panel, first, views, '12', '確定');
   assert.equal(await panel.getByText(clicks, { exact: true }).count(), 0, '切替前の検索実績が復活しました');
   await widthFits(page, panel);
@@ -272,7 +274,7 @@ try {
   assert.equal(await version.inputValue(), 'specified');
   assert.equal(await revision.inputValue(), '1');
   await noReport(panel);
-  assert.equal(reports.length, 5, '原稿保存で自動照会しました');
+  assert.equal(reports.length, 7, '原稿保存で自動照会しました');
 
   await medium.selectOption('search_console');
   await version.selectOption('latest');
@@ -306,7 +308,7 @@ try {
   assert.equal(await panel.count(), 0);
   assert.equal(await page.getByTestId('saved-draft').count(), 0);
   assert.equal(await article.count(), 0);
-  assert.equal(reports.length, 9, '実績の照会回数が一致しません');
+  assert.equal(reports.length, 11, '実績の照会回数が一致しません');
   assert.deepEqual(unexpected, [], '許可したローカル操作以外のブラウザー要求がありました');
   assert.deepEqual(errors, [], 'ブラウザーで例外が発生しました');
   await context.close();
