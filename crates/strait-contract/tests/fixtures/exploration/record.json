@@ -1,0 +1,174 @@
+{
+  "scope": {
+    "business_id": "00000000-0000-4000-8000-000000000081",
+    "purpose": "exploration",
+    "work_id": "00000000-0000-4000-8000-000000000082"
+  },
+  "question": "旅行中に楽器を練習したい人に、どのような支援を提供できるか。",
+  "options": [
+    {
+      "option": {
+        "option_id": "00000000-0000-4000-8000-000000000091",
+        "revision": 1
+      },
+      "name": "旅先の練習支援",
+      "proposal": "空きのある練習室を探し、予約を支援する。",
+      "demand_hypothesis": "楽器を持参している旅行者なら練習室の手配に需要がありそうだ。",
+      "estimated_cost": {
+        "value": "3000",
+        "unit": "円",
+        "period": {"start_at": "2026-12-01T00:00:00+09:00", "end_at": "2027-01-01T00:00:00+09:00", "time_zone": "+09:00"},
+        "basis": "初月の案内資料の制作費。"
+      },
+      "expected_gross_profit": {
+        "value": "6000",
+        "unit": "円",
+        "period": {"start_at": "2026-12-01T00:00:00+09:00", "end_at": "2027-01-01T00:00:00+09:00", "time_zone": "+09:00"},
+        "basis": "初月に6回、1回あたり手数料の売上と直接原価の差が1000円と仮定。"
+      },
+      "estimated_work_time": {
+        "value": "4.5",
+        "unit": "時間",
+        "period": {"start_at": "2026-12-01T00:00:00+09:00", "end_at": "2027-01-01T00:00:00+09:00", "time_zone": "+09:00"},
+        "basis": "初月の施設確認と仮予約の対応。"
+      },
+      "recurring_burden": "施設の空きと料金を週ごとに確認する。",
+      "complaints": {
+        "state": "observed",
+        "detail": "架空の相談メモ5件のうち3件が練習場所を探しにくいと回答。",
+        "source_versions": [{"source_id": "00000000-0000-4000-8000-0000000000a1", "revision": 1}]
+      },
+      "willingness_to_pay": {"state": "unchecked"},
+      "source_versions": [],
+      "test_plan": {
+        "method": "架空の参加者5名に手配料1000円を示した予約画面を提示する。",
+        "criteria": "5名中2名以上がその料金での予約を選んだら継続候補とする。"
+      }
+    },
+    {
+      "option": {
+        "option_id": "00000000-0000-4000-8000-000000000091",
+        "revision": 2
+      },
+      "name": "旅先の練習支援",
+      "proposal": "週末の練習室に絞って予約を支援する。",
+      "demand_hypothesis": "土日に追加料金なしで予約できるなら利用者が増える可能性がある。",
+      "estimated_cost": null,
+      "expected_gross_profit": null,
+      "estimated_work_time": null,
+      "recurring_burden": "週末だけ空き状況を確認する。",
+      "complaints": {
+        "state": "observed",
+        "detail": "資料の重複を取り除くと、相談メモ4件のうち2件だった。",
+        "source_versions": [{"source_id": "00000000-0000-4000-8000-0000000000a1", "revision": 2}]
+      },
+      "willingness_to_pay": {"state": "unchecked"},
+      "source_versions": [],
+      "test_plan": {
+        "method": "週末の予約に絞り、利用者向け料金と施設側負担の2条件を比較する。",
+        "criteria": "予約希望2件以上と、継続運用できる施設1件以上を確認する。"
+      }
+    },
+    {
+      "option": {
+        "option_id": "00000000-0000-4000-8000-000000000092",
+        "revision": 1
+      },
+      "name": "旅先の練習支援",
+      "proposal": "旅行先で楽器を貸し出す。",
+      "demand_hypothesis": "楽器を持参しない旅行者も、練習用に借りられれば利用しそうだ。",
+      "estimated_cost": {
+        "value": "10000",
+        "unit": "円",
+        "period": {"start_at": "2026-12-01T00:00:00+09:00", "end_at": "2027-01-01T00:00:00+09:00", "time_zone": "+09:00"},
+        "basis": "初月の保守用品と試験用楽器の調達費。"
+      },
+      "expected_gross_profit": {
+        "value": "-2000",
+        "unit": "円",
+        "period": {"start_at": "2026-12-01T00:00:00+09:00", "end_at": "2027-01-01T00:00:00+09:00", "time_zone": "+09:00"},
+        "basis": "初月の見込貸出料から直接原価を引く。"
+      },
+      "estimated_work_time": {
+        "value": "9",
+        "unit": "時間",
+        "period": {"start_at": "2026-12-01T00:00:00+09:00", "end_at": "2027-01-01T00:00:00+09:00", "time_zone": "+09:00"},
+        "basis": "初月の受け渡しと点検の時間。"
+      },
+      "recurring_burden": "返却のたびに状態を確認し、保守の手配をする。",
+      "complaints": {"state": "unchecked"},
+      "willingness_to_pay": {
+        "state": "observed",
+        "detail": "架空の貸し出し試験で、設定料金で借りたい参加者は0名。",
+        "source_versions": [{"source_id": "00000000-0000-4000-8000-0000000000a2", "revision": 1}]
+      },
+      "source_versions": [{"source_id": "00000000-0000-4000-8000-0000000000a2", "revision": 1}],
+      "test_plan": {
+        "method": "架空の参加者5名に楽器の貸出料と返却条件を示す。",
+        "criteria": "5名中2名以上がその料金と条件で利用を選んだら継続候補とする。"
+      }
+    }
+  ],
+  "sources": [
+    {
+      "evidence": {
+        "source": {"source_id": "00000000-0000-4000-8000-0000000000a1", "revision": 1},
+        "acquired_at": "2026-11-30T11:00:00+09:00",
+        "locator": "https://notes.example.invalid/travel-practice",
+        "published_at": null,
+        "period": null,
+        "usage_terms": "架空の例として閲覧のみ。"
+      },
+      "region": "架空の港町",
+      "observed_at": "2026-11-30T10:00:00+09:00"
+    },
+    {
+      "evidence": {
+        "source": {"source_id": "00000000-0000-4000-8000-0000000000a1", "revision": 2},
+        "acquired_at": "2026-12-04T12:00:00+09:00",
+        "locator": "https://notes.example.invalid/travel-practice",
+        "published_at": null,
+        "period": null,
+        "usage_terms": "架空の例として閲覧のみ。"
+      },
+      "region": "架空の港町",
+      "observed_at": "2026-11-30T10:00:00+09:00"
+    },
+    {
+      "evidence": {
+        "source": {"source_id": "00000000-0000-4000-8000-0000000000a2", "revision": 1},
+        "acquired_at": "2026-12-04T12:00:00+09:00",
+        "locator": "https://notes.example.invalid/rental-pilot",
+        "published_at": null,
+        "period": {"start_at": "2026-12-01T09:00:00+09:00", "end_at": "2026-12-04T09:00:00+09:00", "time_zone": "+09:00"},
+        "usage_terms": "架空の例として閲覧のみ。"
+      },
+      "region": "架空の港町",
+      "observed_at": "2026-12-03T10:00:00+09:00"
+    }
+  ],
+  "results": [
+    {
+      "result_id": "00000000-0000-4000-8000-0000000000b1",
+      "option": {"option_id": "00000000-0000-4000-8000-000000000091", "revision": 1},
+      "period": {"start_at": "2026-12-01T09:00:00+09:00", "end_at": "2026-12-03T09:00:00+09:00", "time_zone": "+09:00"},
+      "observed": "架空の参加者5名のうち1名が提示した料金での予約を選んだ。",
+      "source_versions": [],
+      "decision": "change",
+      "reason": "有料予約の意思が判定基準に届かず、週末の別条件で再試験する。",
+      "decided_at": "2026-12-03T10:00:00+09:00",
+      "reevaluate_at": "2026-12-21T10:00:00+09:00"
+    },
+    {
+      "result_id": "00000000-0000-4000-8000-0000000000b2",
+      "option": {"option_id": "00000000-0000-4000-8000-000000000092", "revision": 1},
+      "period": {"start_at": "2026-12-01T09:00:00+09:00", "end_at": "2026-12-04T09:00:00+09:00", "time_zone": "+09:00"},
+      "observed": "架空の参加者5名で設定料金での貸し出し希望は0件。",
+      "source_versions": [{"source_id": "00000000-0000-4000-8000-0000000000a2", "revision": 1}],
+      "decision": "decline",
+      "reason": "設定料金での希望がなく、見込粗利がマイナスで、返却後の保守負担も大きい。",
+      "decided_at": "2026-12-04T13:00:00+09:00",
+      "reevaluate_at": "2027-01-15T10:00:00+09:00"
+    }
+  ]
+}
