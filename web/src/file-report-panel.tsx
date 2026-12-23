@@ -3,6 +3,7 @@ import { ApiError } from './api.ts';
 import type { Scope } from './contract.ts';
 import { adjacentFileDay, fileRevision, isFileDayInPeriod, readFileReport,
   type FileDay, type FileMedium, type FileReportResult } from './file-report.ts';
+import { FileComparison } from './file-comparison-panel.tsx';
 import './file-report.css';
 
 export interface FileReportSelection {
@@ -114,6 +115,27 @@ export function FileReportPanel({ token, scope, selection, onChange, onDenied }:
 function FileReportView({ result }: { result: FileReportResult }) {
   const { report, acquired_at, available_at } = result;
   const [day, setDay] = useState(report.period_start);
+  const daily = useRef<HTMLDivElement>(null);
+  const moveToDay = useRef(false);
+
+  function focusDay() {
+    daily.current?.focus({ preventScroll: true });
+    daily.current?.scrollIntoView({ block: 'start' });
+  }
+
+  function openDay(value: string) {
+    if (value === day) return focusDay();
+    moveToDay.current = true;
+    setDay(value);
+  }
+
+  useLayoutEffect(() => {
+    if (moveToDay.current) {
+      moveToDay.current = false;
+      focusDay();
+    }
+  }, [day]);
+
   const row = report.days.find(item => item.day === day);
   const previous = adjacentFileDay(report, day, -1);
   const next = adjacentFileDay(report, day, 1);
@@ -126,6 +148,7 @@ function FileReportView({ result }: { result: FileReportResult }) {
       <dt>取得日時（UTC）</dt><dd><FileTime stamp={acquired_at} /></dd>
       <dt>利用開始日時（UTC）</dt><dd><FileTime stamp={available_at} /></dd>
     </dl>
+    <FileComparison result={result} onDay={openDay} />
     <div className="file-report-days">
       <label>観測日（UTC）
         <input type="date" min={report.period_start} max={report.period_end} value={day}
@@ -138,7 +161,7 @@ function FileReportView({ result }: { result: FileReportResult }) {
       <button type="button" className="button secondary" disabled={!next}
         onClick={() => next && setDay(next)}>翌日</button>
     </div>
-    <div className="file-report-day" role="group" aria-label={`${day} の実績`}>
+    <div ref={daily} tabIndex={-1} className="file-report-day" role="group" aria-label={`${day} の実績`}>
       {row ? <DayValues key={day} row={row} medium={report.medium} /> : <p>この日付の行はありません。</p>}
     </div>
   </div>;
