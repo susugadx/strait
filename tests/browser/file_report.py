@@ -35,10 +35,16 @@ def page_details(lab):
         if i != 16:
             rows.append(f"{day},detail,/help,0")
     rows.extend(f"2020-01-01,detail,/guide/{i},0" for i in range(9))
-    payload = encode("\n".join(rows), source, "ga4", 1, acquired, "final", end=end)
+    prior = ('day,kind,detail,page_views\n2020-01-02,detail,"/info,""JP""",2\n'
+             '2020-01-03,total,,\n2020-01-04,total,,0\n')
     writer = db.allow(lab, "import", source)
-    assert db.app(lab, db.store(writer, 1, payload, source=source, medium="ga4",
-                                acquired=acquired, end=end)) == "t"
+    for version, csv, stamp, state in [
+        (1, prior, acquired, "provisional"),
+        (2, "\n".join(rows), "2020-01-18T00:00:00Z", "final"),
+    ]:
+        payload = encode(csv, source, "ga4", version, stamp, state, end=end)
+        assert db.app(lab, db.store(writer, version, payload, source=source, medium="ga4",
+                                    acquired=stamp, end=end)) == "t"
     lab.sql(revoke(writer))
     return f"{source}:{db.allow(lab, 'read', source)}"
 
@@ -63,6 +69,13 @@ def compare_periods(lab, scope):
                    stdin=PIPE, stdout=PIPE, text=True, encoding="utf-8") as browser:
             try:
                 expect(browser, "open", {"origin": lab.url, "token": lab.token, "scope": scope})
+                expect(browser, "before-correction")
+                writer = db.allow(lab, "import", source)
+                later = "2020-01-07T00:00:00Z"
+                payload = encode(csv.replace(",8,40", ",4,40"), source, "search_console", 2, later, "final", end=end)
+                assert db.app(lab, db.store(writer, 2, payload, source=source, acquired=later, end=end)) == "t"
+                lab.sql(revoke(writer))
+                expect(browser, "corrected")
                 expect(browser, "checked")
                 lab.sql(revoke(reader))
                 expect(browser, "revoked")
@@ -95,7 +108,11 @@ def confirm_revision_and_result(lab, read, original, revised, plan):
 
 
 def exercise(lab):
-    scope, search_read_id = setup_reports(lab)
+    views = ("day,kind,detail,page_views\n2020-01-01,total,,12\n2020-01-02,total,,0\n"
+             "2020-01-03,total,,9223372036854775807\n")
+    views += "".join(f"2020-01-01,detail,/page-{i},0\n" for i in range(21))
+    with patch("file_read.VIEWS", views):
+        scope, search_read_id = setup_reports(lab)
     compare_periods(lab, scope)
     allow_actions(lab, scope)
     allow_outcomes(lab, scope["purpose"])
