@@ -3,6 +3,7 @@ import { reviewTime } from './actions.ts';
 import { ManuscriptPanel } from './manuscript-panel.tsx';
 import { ReportCheckPanel } from './report-check-panel.tsx';
 import { ReportExport } from './report-export.tsx';
+import { ReportPreview } from './report-preview.tsx';
 import { useOutcomeEditor } from './outcome-desk.tsx';
 import { ActionDesk, ActionSummary, useActionEditor } from './action-desk.tsx';
 import { draftLabel, isLatest, sameVersion, validText } from './model.ts';
@@ -85,6 +86,9 @@ export function SheetWorkspace({ work, ...connection }: Connection & { work: She
   const sheet = resolveSheet(work, selection, edit);
   const { saved, kind, article, original, available } = sheet;
   const archived = !!saved && !isLatest(saved, work.drafts);
+  const latestReport = saved && kind === 'report'
+    ? (archived ? work.drafts.find(item => item.artifact_id === saved.artifact_id && isLatest(item, work.drafts)) : saved)
+    : undefined;
   const refs = archived ? original : sheet.references;
   const latest = !!refs && !!current && sameSources(sourceRefs(refs), current.evidence);
   const originalRefs = !!refs && !!original && sameSources(sourceRefs(refs), original.evidence);
@@ -120,7 +124,7 @@ export function SheetWorkspace({ work, ...connection }: Connection & { work: She
     return refresh();
   }
 
-  function choose(next: Selection) {
+  function choose(next: Selection, focusEditor = false) {
     if (frozen || (!canOpenNew && next === 'new')) return;
     actionEditor.close();
     outcomeEditor.close();
@@ -128,7 +132,7 @@ export function SheetWorkspace({ work, ...connection }: Connection & { work: She
     clearStopped();
     setValidation(false);
     clearNotice();
-    if (window.matchMedia('(max-width: 760px)').matches) goToSection('editor');
+    if (focusEditor || window.matchMedia('(max-width: 760px)').matches) goToSection('editor');
   }
 
   function update(text: Edit['text'], use?: References) {
@@ -338,6 +342,10 @@ export function SheetWorkspace({ work, ...connection }: Connection & { work: She
         {!frozen && saved && acquisition && <ManuscriptPanel key={key} token={connection.token}
           work={work} saved={saved} frozen={frozen} onCheck={clearStopped}
           onMismatch={() => stopWithReload('原稿の出力')} />}
+        {!frozen && saved && kind === 'report' && <ReportPreview key={`${readKey}/${key}`} token={connection.token}
+          scope={work.scope} saved={saved} latestReport={latestReport} onCheck={clearStopped}
+          onRevise={version => choose(version, true)}
+          onMismatch={() => stopWithReload('報告文のプレビュー')} />}
         {!frozen && saved && kind === 'report' && <ReportExport key={key} token={connection.token}
           work={work} saved={saved} frozen={frozen} onCheck={clearStopped}
           onMismatch={() => stopWithReload('比較データの出力')} />}
