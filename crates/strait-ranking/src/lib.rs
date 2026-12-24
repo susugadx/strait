@@ -6,6 +6,7 @@ use std::{
 };
 use strait_contract::{Evidence, Id, Revision, SourceRef, Text, WorkScope};
 
+pub mod rerank;
 mod semantic;
 pub use semantic::{Embedding, FullTextReason, Model, SearchMode, Vectors};
 
