@@ -6,6 +6,7 @@ use std::num::{NonZeroU32, NonZeroU128};
 
 pub mod cohort;
 mod metrics;
+pub mod proposal;
 pub use metrics::{Fraction, Metric, Metrics};
 
 pub type Id = NonZeroU128;
