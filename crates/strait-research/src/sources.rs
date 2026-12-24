@@ -2,7 +2,8 @@
 use std::{collections::HashMap, ops::Range};
 
 use strait_contract::{Evidence, Request, SourceRef};
-use strait_ranking::{Access, Candidates, Document, Kind, Query, Vectors, search};
+use strait_ranking::rerank::{Provenance, SourceProvenance, search_with_preference};
+use strait_ranking::{Access, Candidates, Document, Kind, Query, Vectors};
 
 use crate::{Check, Interrupted, Pending};
 
@@ -15,6 +16,8 @@ struct Located {
 /// 一つの実行に限って使う。許可の取得と失効時の破棄は呼出側の責務。
 pub struct SearchTrail {
     request: Request,
+    preferred: Vec<Provenance>,
+    preferred_sources: SourceProvenance,
     located: HashMap<SourceRef, Located>,
 }
 
@@ -26,11 +29,27 @@ pub struct Original<'a> {
 
 impl SearchTrail {
     pub fn new(request: &Request) -> Result<Self, Interrupted> {
+        Self::with_preference(request, &[], SourceProvenance::new())
+    }
+
+    /// 信頼する呼出側が照合した出典版の由来と、先に読む由来を実行に固定する。
+    pub fn with_preference(
+        request: &Request,
+        preferred: &[Provenance],
+        mut provenance: SourceProvenance,
+    ) -> Result<Self, Interrupted> {
         if !matches!(request, Request::RequestResearch { .. }) {
             return Err(Interrupted);
         }
+        let scope = request.scope();
+        // 検索と原文確認の両方で使う優先対象を、仕事と出典版で固定する。
+        provenance.retain(|(work, _), labels| {
+            *work == scope && labels.iter().any(|label| preferred.contains(label))
+        });
         Ok(Self {
             request: request.clone(),
+            preferred: preferred.to_vec(),
+            preferred_sources: provenance,
             located: HashMap::new(),
         })
     }
@@ -65,8 +84,15 @@ impl SearchTrail {
                 .map(|v| (v.source_id, v.revision))
                 .collect(),
         };
-        let result =
-            search(query, Some(&remaining), documents, vectors).map_err(|_| Interrupted)?;
+        let result = search_with_preference(
+            query,
+            Some(&remaining),
+            documents,
+            vectors,
+            &self.preferred,
+            &self.preferred_sources,
+        )
+        .map_err(|_| Interrupted)?;
         let Candidates::ForReview(hits) = result.candidates else {
             return Ok(Vec::new());
         };
@@ -111,6 +137,7 @@ impl SearchTrail {
         {
             return Err(Interrupted);
         }
+        let scope = request.scope();
         let mut verified = Vec::new();
         for source in &pending.versions {
             let Some(hit) = self.located.get(source) else {
@@ -118,7 +145,7 @@ impl SearchTrail {
             };
             let mut matching = archive
                 .iter()
-                .filter(|doc| doc.scope == request.scope() && doc.evidence.source == *source);
+                .filter(|doc| doc.scope == scope && doc.evidence.source == *source);
             let Some(document) = matching.next() else {
                 continue;
             };
@@ -134,6 +161,13 @@ impl SearchTrail {
                     spans: &hit.spans,
                 });
             }
+        }
+        if !self.preferred_sources.is_empty() {
+            verified.sort_by_key(|entry| {
+                !self
+                    .preferred_sources
+                    .contains_key(&(scope, entry.document.evidence.source))
+            });
         }
         Ok(verified)
     }
