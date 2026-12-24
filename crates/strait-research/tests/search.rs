@@ -2,6 +2,7 @@ use std::{num::NonZeroU128, ops::Range};
 
 use strait_contract::{Evidence, Id, Purpose, Request, SourceRef, Text};
 use strait_policy::{self as policy, Entry, Grant, Operation, Session};
+use strait_ranking::rerank::Provenance::Primary;
 use strait_ranking::{self as ranking, Candidates, Document, Kind, Query, search};
 use strait_research::sources::SearchTrail;
 use strait_research::{
@@ -264,6 +265,12 @@ fn pause_after_search(local: &mut SearchFixture) -> Run {
 #[test]
 fn an_interrupted_search_does_not_choose_the_spans_for_its_retry() {
     let mut local = SearchFixture::new();
+    local.trail = SearchTrail::with_preference(
+        &local.request,
+        &[Primary],
+        [((local.request.scope(), local.fixed()), vec![Primary])].into(),
+    )
+    .unwrap();
     let mut run = local.issue();
     let step = run.prepare(&local).unwrap().unwrap();
     let ticket = run.dispatch(&local, step).unwrap();
@@ -612,31 +619,124 @@ fn remaining_versions_are_ranked_before_the_search_cutoff() {
 }
 
 #[test]
-fn confirms_both_originals_after_separate_searches_and_a_correction() {
+fn preference_orders_only_eligible_versions_and_keeps_each_tie_order() {
     let mut local = SearchFixture::new();
-    let (mut run, [fixed, extra]) = pause_between_searches(&mut local);
+    let scope = local.request.scope();
+    let fixed = local.fixed();
+    let corrected = local.index[1].evidence.source;
+    let extra = local.index[2].evidence.source;
+    let [tied, restricted, unrequested] = [12, 13, 14].map(|number| {
+        let mut doc = local.index[0].clone();
+        doc.evidence.source.source_id = id(number);
+        let source = doc.evidence.source;
+        local.readable.push(source);
+        local.archived.push(doc.clone());
+        local.index.push(doc);
+        source
+    });
+    for source in [tied, unrequested] {
+        local
+            .current
+            .current
+            .insert(source.source_id, source.revision);
+    }
+    let mut other_work = scope;
+    other_work.work_id = id(99);
+    local.trail = SearchTrail::with_preference(
+        &local.request,
+        &[Primary],
+        [
+            ((scope, extra), vec![Primary]),
+            ((scope, tied), vec![Primary]),
+            ((scope, restricted), vec![Primary]),
+            ((scope, unrequested), vec![Primary]),
+            ((scope, corrected), vec![Primary]),
+            ((other_work, fixed), vec![Primary]),
+        ]
+        .into(),
+    )
+    .unwrap();
 
+    assert_eq!(local.matched_sources(), [fixed, extra, tied, unrequested]);
+    let mut run = local.issue_with_versions(vec![tied, fixed, restricted, extra]);
+    let report = run.advance(&mut local).unwrap();
+    assert_eq!(report.state, State::Paused(Stop::Limit));
+    assert_eq!(report.receipts[0].versions, [extra, tied, fixed]);
+    assert_eq!(
+        report.pending[0],
+        Pending {
+            check: Check::Search,
+            versions: vec![restricted],
+        }
+    );
+
+    local
+        .current
+        .current
+        .insert(restricted.source_id, restricted.revision);
+    local.limit = 4;
     let report = run.advance(&mut local).unwrap();
     assert_eq!(report.state, State::Paused(Stop::CheckNotAllowed));
-    assert_eq!((report.usage.checks, report.usage.model_calls), (3, 0));
-    assert_eq!(report.pending[0].check, Check::Aggregate);
-    let [_, second, original] = report.receipts else {
-        panic!("検索2件と原文確認1件の受領が必要");
-    };
-    assert_eq!(second.check, Check::Search);
-    assert_eq!(second.versions, [extra]);
-    assert_eq!(original.check, Check::Original);
-    assert_eq!(original.versions, [fixed, extra]);
+    assert_eq!(report.receipts[1].versions, [restricted]);
+    assert_eq!(report.receipts[2].check, Check::Original);
     assert_eq!(
-        local.originals,
-        [local.archived[0].clone(), local.archived[2].clone()]
+        report.receipts[2].versions,
+        [tied, restricted, extra, fixed]
     );
-    assert_eq!(local.originals[0].original.as_str(), BEFORE);
+}
+
+#[test]
+fn confirms_both_originals_after_separate_searches_and_a_correction() {
+    for prefer_primary in [false, true] {
+        let mut local = SearchFixture::new();
+        let (fixed, extra) = (local.fixed(), local.index[2].evidence.source);
+        if prefer_primary {
+            local.trail = SearchTrail::with_preference(
+                &local.request,
+                &[Primary],
+                [((local.request.scope(), extra), vec![Primary])].into(),
+            )
+            .unwrap();
+        }
+        let (mut run, _) = pause_between_searches(&mut local);
+        let report = run.advance(&mut local).unwrap();
+        assert_eq!(report.state, State::Paused(Stop::CheckNotAllowed));
+        assert_eq!((report.usage.checks, report.usage.model_calls), (3, 0));
+        assert_eq!(report.pending[0].check, Check::Aggregate);
+        let [first, second, original] = report.receipts else {
+            panic!("検索2件と原文確認1件の受領が必要");
+        };
+        assert_eq!(first.check, Check::Search);
+        assert_eq!(first.versions, [fixed]);
+        assert_eq!(second.check, Check::Search);
+        assert_eq!(second.versions, [extra]);
+        assert_eq!(original.check, Check::Original);
+        let (versions, originals) = if prefer_primary {
+            ([extra, fixed], [&local.archived[2], &local.archived[0]])
+        } else {
+            ([fixed, extra], [&local.archived[0], &local.archived[2]])
+        };
+        assert_eq!(original.versions, versions);
+        assert!(local.originals.iter().eq(originals));
+        assert_eq!(
+            local.originals[usize::from(prefer_primary)]
+                .original
+                .as_str(),
+            BEFORE
+        );
+    }
 }
 
 #[test]
 fn revoking_the_first_search_revision_prevents_resuming_the_second_search() {
     let mut local = SearchFixture::new();
+    let extra = local.index[2].evidence.source;
+    local.trail = SearchTrail::with_preference(
+        &local.request,
+        &[Primary],
+        [((local.request.scope(), extra), vec![Primary])].into(),
+    )
+    .unwrap();
     let (mut run, [fixed, extra]) = pause_between_searches(&mut local);
     local.readable.retain(|source| *source != fixed);
     assert!(local.readable.contains(&extra));
