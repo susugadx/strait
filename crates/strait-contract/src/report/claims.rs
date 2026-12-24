@@ -1,6 +1,8 @@
-//! 発行済みの顧客向け集計資料に対して、件数の主張を1件ずつ照合する。
+//! 発行済みの顧客向け集計資料から、一つの件数や前後2期間の変化を照合する。
 
-use super::{Count, Observation};
+use std::cmp::Ordering;
+
+use super::{Change, Comparison, Count, Observation, compare};
 use crate::{Evidence, Id, Period, Purpose, SourceRef, Text, WorkScope, value};
 use serde::Deserialize;
 
@@ -43,6 +45,14 @@ struct Material {
     content: Observation,
 }
 
+fn cited_row(source: SourceRef, published: &[PublishedObservation]) -> Option<&Material> {
+    let mut rows = published
+        .iter()
+        .filter(|row| row.0.evidence.source == source);
+    let row = &rows.next()?.0;
+    (rows.next().is_none() && row.evidence.period == Some(row.content.period())).then_some(row)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verification<'a> {
     /// 件数が一致した。明細の確定状態や回答全体の正しさは示さない。
@@ -60,19 +70,33 @@ pub fn verify<'a>(
     scope: WorkScope,
     published: &'a [PublishedObservation],
 ) -> Verification<'a> {
+    verify_count(claim, scope, published, None)
+}
+
+/// 保存原文を確認した場合は、未取得の主張でも発行行の出典情報全体を照合する。
+pub fn verify_with_original<'a>(
+    claim: &Claim,
+    scope: WorkScope,
+    published: &'a [PublishedObservation],
+    original: &Evidence,
+) -> Verification<'a> {
+    verify_count(claim, scope, published, Some(original))
+}
+
+fn verify_count<'a>(
+    claim: &Claim,
+    scope: WorkScope,
+    published: &'a [PublishedObservation],
+    original: Option<&Evidence>,
+) -> Verification<'a> {
     if scope != claim.scope || scope.purpose != Purpose::ClientOperations {
         return Verification::Unverified;
     }
-    let mut rows = published
-        .iter()
-        .filter(|row| row.0.evidence.source == claim.source);
-    let Some(row) = rows.next() else {
+    let Some(row) = cited_row(claim.source, published) else {
         return Verification::Unverified;
     };
-    let observation = &row.0.content.0;
-    let evidence = &row.0.evidence;
-    if rows.next().is_some()
-        || evidence.period != Some(observation.period)
+    let observation = &row.content.0;
+    if original.is_some_and(|evidence| evidence != &row.evidence)
         || claim.period != observation.period
         || claim.subject_id != observation.subject_id
         || claim.unit != observation.unit
@@ -90,9 +114,123 @@ pub fn verify<'a>(
 
     match (claim.value, count) {
         (ClaimValue::Measured(claimed), Count::Measured { value }) if claimed == value.0 => {
-            Verification::CountMatched(evidence)
+            Verification::CountMatched(&row.evidence)
         }
         (ClaimValue::NotAcquired, Count::NotAcquired {}) => Verification::NotAcquired,
         _ => Verification::Unverified,
     }
+}
+
+/// 計測イベントが減ったとき、実際の受付も減ったという見方を確かめる。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PairDecision {
+    /// 未取得の指標があるため、反証の確認は終わっていない。
+    Pending,
+    BothDecreasedCauseUnknown,
+    /// イベントが減った一方で、実受付は同数または増加。
+    Counterexample,
+    /// イベントが減っていない。
+    PremiseNotMet,
+}
+
+/// 比較に必要な件数が未取得の出典版と指標。期間は同じ版の根拠を参照する。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MissingCount {
+    pub source: SourceRef,
+    pub metric: Metric,
+}
+
+/// 同じ発行から照合した前期・後期の根拠と、その組の比較結果。
+#[derive(Debug)]
+pub struct VerifiedPair {
+    evidence: [Evidence; 2],
+    comparison: Comparison,
+    missing: Vec<MissingCount>,
+}
+
+impl VerifiedPair {
+    pub fn evidence(&self) -> &[Evidence; 2] {
+        &self.evidence
+    }
+
+    /// 前期、後期の順に、各期で未取得の指標だけを返す。
+    pub fn missing(&self) -> &[MissingCount] {
+        &self.missing
+    }
+
+    /// 前期に対する後期のイベント数。どちらかが未取得なら不明。
+    pub fn events(&self) -> Option<Ordering> {
+        ordering(self.comparison.events)
+    }
+
+    /// 前期に対する後期の実受付数。どちらかが未取得なら不明。
+    pub fn receptions(&self) -> Option<Ordering> {
+        ordering(self.comparison.receptions)
+    }
+
+    pub fn decision(&self) -> PairDecision {
+        match (self.events(), self.receptions()) {
+            (None, _) | (_, None) => PairDecision::Pending,
+            (Some(Ordering::Less), Some(Ordering::Less)) => PairDecision::BothDecreasedCauseUnknown,
+            (Some(Ordering::Less), _) => PairDecision::Counterexample,
+            _ => PairDecision::PremiseNotMet,
+        }
+    }
+}
+
+fn ordering(change: Change) -> Option<Ordering> {
+    match change {
+        Change::Decreased => Some(Ordering::Less),
+        Change::Unchanged => Some(Ordering::Equal),
+        Change::Increased => Some(Ordering::Greater),
+        Change::Unknown => None,
+    }
+}
+
+/// 呼出側は発行実行と両版の利用許可を確認し、同じ発行から取得した行を渡す。
+/// 指定順で比較できなければ根拠も不一致理由も返さない。
+pub fn verify_pair(
+    request_scope: WorkScope,
+    subject_id: Id,
+    period: Period,
+    sources: [SourceRef; 2],
+    publication_scope: WorkScope,
+    published: &[PublishedObservation],
+) -> Option<VerifiedPair> {
+    if request_scope != publication_scope
+        || request_scope.purpose != Purpose::ClientOperations
+        || sources[0] == sources[1]
+    {
+        return None;
+    }
+    let before = cited_row(sources[0], published)?;
+    let after = cited_row(sources[1], published)?;
+    if before.content.0.subject_id != subject_id
+        || before.content.period().time_zone() != period.time_zone()
+        || before.content.period().start_at() != period.start_at()
+        || after.content.period().end_at() != period.end_at()
+    {
+        return None;
+    }
+    let comparison = compare(&before.content, &after.content).ok()?;
+    let mut missing = Vec::new();
+    for row in [before, after] {
+        let observation = &row.content.0;
+        for (metric, count) in [
+            (Metric::Events, observation.events),
+            (Metric::Receptions, observation.receptions),
+        ] {
+            if let Count::NotAcquired {} = count {
+                missing.push(MissingCount {
+                    source: row.evidence.source,
+                    metric,
+                });
+            }
+        }
+    }
+    Some(VerifiedPair {
+        evidence: [before.evidence.clone(), after.evidence.clone()],
+        comparison,
+        missing,
+    })
 }

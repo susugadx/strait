@@ -7,7 +7,7 @@ use strait_contract::{
             Metric::{Events, Receptions},
             PublishedObservation,
             Verification::{self, CountMatched, NotAcquired, Unverified},
-            verify,
+            verify, verify_with_original,
         },
     },
 };
@@ -49,10 +49,14 @@ fn published(observation: &Observation, evidence: &Evidence) -> PublishedObserva
 
 impl Material {
     fn new(contents: &str, revision: i32) -> Self {
+        Self::for_source(contents, id(320), revision)
+    }
+
+    fn for_source(contents: &str, source_id: Id, revision: i32) -> Self {
         let observation: Observation = serde_json::from_str(contents).unwrap();
         let evidence = Evidence {
             source: SourceRef {
-                source_id: id(320),
+                source_id,
                 revision: revision.try_into().unwrap(),
             },
             acquired_at: "2026-12-16T12:00:00+09:00".to_owned().try_into().unwrap(),
@@ -267,6 +271,26 @@ fn measured_zero_and_not_acquired_remain_distinct() {
 }
 
 #[test]
+fn the_original_must_match_the_unique_cited_row_even_for_a_missing_count() {
+    let report = Material::new(UNAVAILABLE, 1);
+    let claim = report.receptions(ClaimValue::NotAcquired);
+    let mut other = report.evidence.clone();
+    other.usage_terms = text("別の利用条件");
+    let mut rows = vec![published(&report.observation, &other)];
+    let unverified = |rows: &[PublishedObservation]| {
+        verify_with_original(&claim, scope(), rows, &report.evidence) == Unverified
+    };
+    assert_eq!(verify(&claim, scope(), &rows), NotAcquired);
+    assert!(unverified(&rows));
+    rows.push(published(&report.observation, &report.evidence));
+    assert!(unverified(&rows));
+    assert_eq!(
+        verify_with_original(&claim, scope(), &rows[1..], &report.evidence),
+        NotAcquired
+    );
+}
+
+#[test]
 fn selects_the_whole_cited_row_and_rejects_an_ambiguous_revision() {
     let old = Material::new(AFTER, 1);
     let new = Material::new(CORRECTED, 2);
@@ -299,5 +323,208 @@ fn separate_or_extra_fields_cannot_supply_a_published_row() {
         serde_json::json!({"evidence":old.evidence,"content":old.observation,"revision":new.evidence.source.revision}),
     ] {
         assert!(serde_json::from_value::<PublishedObservation>(invalid).is_err());
+    }
+}
+
+mod pairs {
+    use super::*;
+    use std::cmp::Ordering::{Equal, Greater, Less};
+    use strait_contract::{
+        Period,
+        report::claims::{MissingCount, PairDecision::*, VerifiedPair, verify_pair},
+    };
+
+    const STEADY: &str = include_str!("fixtures/report/steady_receptions.json");
+    const UNCHANGED: &str = include_str!("fixtures/report/unchanged.json");
+
+    fn period(start: &str, end: &str, offset: &str) -> Period {
+        serde_json::from_value(serde_json::json!({
+            "start_at": format!("2026-12-{start}:00:00{offset}"),
+            "end_at": format!("2026-12-{end}:00:00{offset}"),
+            "time_zone": offset,
+        }))
+        .unwrap()
+    }
+
+    fn requested() -> Period {
+        period("01T00", "15T00", "+09:00")
+    }
+
+    fn check(before: &str, after: &str) -> Option<VerifiedPair> {
+        let first = Material::new(before, 1);
+        let last = Material::for_source(after, id(321), 1);
+        let sources = [first.evidence.source, last.evidence.source];
+        let [a] = first.rows;
+        let [b] = last.rows;
+        verify_pair(scope(), id(301), requested(), sources, scope(), &[b, a])
+    }
+
+    #[test]
+    fn tests_the_decline_premise_and_preserves_individual_changes() {
+        let more_receptions = AFTER.replace(r#""4""#, r#""9""#);
+        let more_events = AFTER.replace(r#""10""#, r#""21""#);
+        for (after, events, receptions, decision) in [
+            (AFTER, Less, Less, BothDecreasedCauseUnknown),
+            (ZERO, Less, Less, BothDecreasedCauseUnknown),
+            (STEADY, Less, Equal, Counterexample),
+            (more_receptions.as_str(), Less, Greater, Counterexample),
+            (UNCHANGED, Equal, Equal, PremiseNotMet),
+            (more_events.as_str(), Greater, Less, PremiseNotMet),
+        ] {
+            let pair = check(BEFORE, after).unwrap();
+            assert_eq!(pair.events(), Some(events));
+            assert_eq!(pair.receptions(), Some(receptions));
+            assert_eq!(pair.decision(), decision);
+            assert!(pair.missing().is_empty());
+        }
+    }
+
+    #[test]
+    fn identifies_each_missing_count_once_on_the_cited_revision() {
+        let mut first: serde_json::Value = serde_json::from_str(BEFORE).unwrap();
+        first["events"] = serde_json::json!({"state":"not_acquired"});
+        first["receptions"] = serde_json::json!({"state":"not_acquired"});
+        let before = Material::new(&first.to_string(), 2);
+        let after = Material::for_source(UNAVAILABLE, id(321), 3);
+        let corrected = Material::for_source(ZERO, id(321), 4);
+        let a = before.evidence.source;
+        let b = after.evidence.source;
+        let [first] = before.rows;
+        let [second] = after.rows;
+        let [zero] = corrected.rows;
+        let rows = [zero, second, first];
+        let check =
+            |last| verify_pair(scope(), id(301), requested(), [a, last], scope(), &rows).unwrap();
+        let missing = [
+            MissingCount {
+                source: a,
+                metric: Events,
+            },
+            MissingCount {
+                source: a,
+                metric: Receptions,
+            },
+            MissingCount {
+                source: b,
+                metric: Receptions,
+            },
+        ];
+        assert_eq!(check(b).missing(), missing);
+        assert_eq!(check(corrected.evidence.source).missing(), &missing[..2]);
+    }
+
+    #[test]
+    fn missing_in_either_period_takes_priority_over_a_conclusion() {
+        let mut first: serde_json::Value = serde_json::from_str(BEFORE).unwrap();
+        first["events"] = serde_json::json!({"state":"not_acquired"});
+        let missing_events = first.to_string();
+        let no_decline = UNAVAILABLE.replace(r#""10""#, r#""20""#);
+        for (before, after, events, receptions) in [
+            (BEFORE, UNAVAILABLE, Some(Less), None),
+            (BEFORE, no_decline.as_str(), Some(Equal), None),
+            (missing_events.as_str(), AFTER, None, Some(Less)),
+            (missing_events.as_str(), UNAVAILABLE, None, None),
+        ] {
+            let pair = check(before, after).unwrap();
+            assert_eq!(pair.events(), events);
+            assert_eq!(pair.receptions(), receptions);
+            assert_eq!(pair.decision(), Pending);
+        }
+    }
+
+    #[test]
+    fn selects_only_the_ordered_citations_and_preserves_both_complete_records() {
+        let before = Material::new(BEFORE, 1);
+        let old = Material::for_source(STEADY, id(321), 1);
+        let new = Material::for_source(CORRECTED, id(321), 2);
+        let [a, b, c] = [
+            before.evidence.source,
+            old.evidence.source,
+            new.evidence.source,
+        ];
+        let [first] = before.rows;
+        let [second] = old.rows;
+        let [corrected] = new.rows;
+        let mut rows = vec![corrected, first, second];
+        let verify = |sources, rows: &[PublishedObservation]| {
+            verify_pair(scope(), id(301), requested(), sources, scope(), rows)
+        };
+        let pair = verify([a, b], &rows).unwrap();
+        assert_eq!(pair.decision(), Counterexample);
+        assert_eq!(
+            pair.evidence(),
+            &[before.evidence.clone(), old.evidence.clone()]
+        );
+        assert_eq!(
+            verify([a, c], &rows).unwrap().decision(),
+            BothDecreasedCauseUnknown
+        );
+        assert!(verify([a, b], &rows[..2]).is_none());
+        assert!(verify([b, a], &rows).is_none());
+        assert!(verify([a, a], &rows).is_none());
+        rows.push(published(&old.observation, &old.evidence));
+        assert!(verify([a, b], &rows).is_none());
+        assert!(verify([a, c], &rows).is_some());
+        rows.push(published(&before.observation, &before.evidence));
+        assert!(verify([a, c], &rows).is_none());
+    }
+
+    #[test]
+    fn requires_the_requested_subject_work_purpose_and_exact_outer_period() {
+        let first = Material::new(BEFORE, 1);
+        let last = Material::for_source(AFTER, id(321), 1);
+        let sources = [first.evidence.source, last.evidence.source];
+        let [a] = first.rows;
+        let [b] = last.rows;
+        let rows = [a, b];
+        let verify = |request, subject, period, publication| {
+            verify_pair(request, subject, period, sources, publication, &rows)
+        };
+        let work = scope();
+        let other = WorkScope {
+            work_id: id(322),
+            ..work
+        };
+        let sales = WorkScope {
+            purpose: Purpose::Sales,
+            ..work
+        };
+        assert!(verify(work, id(301), requested(), work).is_some());
+        assert!(verify(work, id(301), requested(), other).is_none());
+        assert!(verify(sales, id(301), requested(), sales).is_none());
+        assert!(verify(work, id(302), requested(), work).is_none());
+        for invalid in [
+            period("01T01", "15T00", "+09:00"),
+            period("01T00", "15T01", "+09:00"),
+            period("01T01", "15T01", "+10:00"),
+        ] {
+            assert!(verify(work, id(301), invalid, work).is_none());
+        }
+    }
+
+    #[test]
+    fn requires_each_evidence_period_and_comparable_observations() {
+        let first = Material::new(BEFORE, 1);
+        let last = Material::for_source(AFTER, id(321), 1);
+        let sources = [first.evidence.source, last.evidence.source];
+        let verify = |a: &Evidence, b: &Evidence| {
+            let rows = [
+                published(&first.observation, a),
+                published(&last.observation, b),
+            ];
+            verify_pair(scope(), id(301), requested(), sources, scope(), &rows)
+        };
+        let mut a = first.evidence.clone();
+        let mut b = last.evidence.clone();
+        assert!(verify(&a, &b).is_some());
+        a.period = None;
+        assert!(verify(&a, &b).is_none());
+        b.period = first.evidence.period;
+        assert!(verify(&first.evidence, &b).is_none());
+        assert!(check(BEFORE, &AFTER.replace("受付台帳", "予約台帳")).is_none());
+        assert!(check(BEFORE, &AFTER.replace("12-08", "12-09")).is_none());
+        let earlier = BEFORE.replace("12-08", "12-07");
+        let later = AFTER.replace("12-08", "12-09");
+        assert!(check(&earlier, &later).is_some());
     }
 }

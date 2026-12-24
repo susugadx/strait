@@ -81,9 +81,13 @@ impl Step {
     }
 }
 
+enum Preparation<'a> {
+    New(Command),
+    Retry(&'a mut Option<Step>),
+}
+
 impl Run {
-    /// 次の命令一つの消費を確保する。反映待ち、停止、完了なら発行しない。
-    pub fn prepare(&mut self, local: &impl Local) -> Result<Option<Step>, Denied> {
+    fn preparation(&mut self, local: &impl Local) -> Result<Option<Preparation<'_>>, Denied> {
         let access = self.current(local)?;
         if let Some(current) = &mut self.awaiting {
             // 新規発行はしない。元の接続にだけ、確保済みの同じ命令を返せる。
@@ -93,7 +97,9 @@ impl Run {
                 return Ok(None);
             }
             return Ok(match &mut current.delivery {
-                Delivery::Prepared(returned) => returned.take(),
+                Delivery::Prepared(returned) if returned.is_some() => {
+                    Some(Preparation::Retry(returned))
+                }
                 _ => None,
             });
         }
@@ -115,6 +121,21 @@ impl Run {
             self.state = State::Paused(reason);
             return Ok(None);
         }
+        Ok(Some(Preparation::New(command)))
+    }
+
+    /// 保存原文の再照合前に停止理由だけを反映する。消費も確保済みの命令も動かさない。
+    pub(super) fn can_prepare(&mut self, local: &impl Local) -> Result<bool, Denied> {
+        Ok(self.preparation(local)?.is_some())
+    }
+
+    /// 次の命令一つの消費を確保する。反映待ち、停止、完了なら発行しない。
+    pub fn prepare(&mut self, local: &impl Local) -> Result<Option<Step>, Denied> {
+        let command = match self.preparation(local)? {
+            Some(Preparation::New(command)) => command,
+            Some(Preparation::Retry(returned)) => return Ok(returned.take()),
+            None => return Ok(None),
+        };
         match command {
             Command::Check(_) => {
                 self.usage.checks += 1;
