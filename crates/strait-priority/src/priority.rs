@@ -23,6 +23,17 @@ pub enum Criterion {
     RequiredTime,
 }
 
+/// 隣り合う候補の順位を決めた、優先順の最初の違い。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RankReason {
+    Capacity,
+    Criterion(Criterion),
+    /// この評価軸では入力のある値が不明な値より先になる。
+    KnownValue(Criterion),
+    /// 業務上の評価が一致した後の仕事ID、行動IDによる順序。
+    StableOrder,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PriorityOrder([Criterion; 6]);
 
@@ -151,30 +162,38 @@ pub struct Priority {
     pub history: History,
 }
 
-impl Priority {
-    fn from_candidate(candidate: &Candidate, goal: Goal, available_minutes: u32) -> Option<Self> {
-        let history = candidate.history;
-        let required_minutes = history
-            .previous_effort
-            .map(|effort| effort.minutes)
-            .or(history.planned_minutes);
-        let next_action = match history.contact {
+impl Candidate {
+    pub(crate) fn next_action(&self, session: Session, purpose: Purpose) -> Option<NextAction> {
+        if self.status != ActionStatus::Ready
+            || !can_read(session, purpose, self.action.scope, self.current_grant)
+        {
+            return None;
+        }
+        let action = match self.history.contact {
             Contact::Lost => return None,
             Contact::AwaitingReply => NextAction::WaitForReply,
             Contact::NoReply => NextAction::ReviewNoReply,
             Contact::Replied => NextAction::ReviewReply,
             Contact::Unknown => NextAction::CheckContactHistory,
-            Contact::NotContacted => match history.declined_decision_id {
+            Contact::NotContacted => match self.history.declined_decision_id {
                 Some(decision_id) => NextAction::ReassessDeclined { decision_id },
                 None => NextAction::Start,
             },
         };
-        let capacity = match (next_action, required_minutes) {
-            (NextAction::WaitForReply, _) => Capacity::WaitingForReply,
-            (_, None) => Capacity::TimeUnknown,
-            (_, Some(minutes)) if minutes <= available_minutes => Capacity::Fits,
-            _ => Capacity::OverAvailableTime,
-        };
+        Some(action)
+    }
+}
+
+impl Priority {
+    fn from_candidate(
+        candidate: &Candidate,
+        next_action: NextAction,
+        goal: Goal,
+        available_minutes: u32,
+    ) -> Self {
+        let history = candidate.history;
+        let (required_minutes, capacity) =
+            effort_and_capacity(history, next_action, available_minutes);
         let remaining_goal = goal.actual.map(|actual| goal.target.saturating_sub(actual));
         let contribution_to_remaining_goal = match remaining_goal {
             Some(0) => Some(0),
@@ -184,7 +203,7 @@ impl Priority {
                 .map(|value| value.min(remaining)),
             None => None,
         };
-        Some(Self {
+        Self {
             action: candidate.action,
             next_action,
             capacity,
@@ -195,34 +214,104 @@ impl Priority {
             contribution_to_remaining_goal,
             outlook: candidate.outlook,
             history,
-        })
+        }
     }
 
-    fn compare(&self, other: &Self, order: PriorityOrder) -> Ordering {
-        let mut result = self.capacity.cmp(&other.capacity);
-        for criterion in order.0 {
-            result = result.then_with(|| match criterion {
-                Criterion::GoalContribution => other
-                    .contribution_to_remaining_goal
-                    .cmp(&self.contribution_to_remaining_goal),
-                Criterion::ExpectedProfit => {
-                    other.outlook.profit_minor.cmp(&self.outlook.profit_minor)
-                }
-                Criterion::WinLikelihood => other
-                    .outlook
-                    .win_likelihood
-                    .cmp(&self.outlook.win_likelihood),
-                Criterion::Continuity => other.outlook.continuity.cmp(&self.outlook.continuity),
-                Criterion::Confidence => other.outlook.confidence.cmp(&self.outlook.confidence),
-                Criterion::RequiredTime => match (self.required_minutes, other.required_minutes) {
-                    (Some(left), Some(right)) => left.cmp(&right),
-                    _ => other.required_minutes.cmp(&self.required_minutes),
-                },
-            });
+    pub(crate) fn planned_only(mut self) -> Self {
+        self.history.previous_effort = None;
+        (self.required_minutes, self.capacity) =
+            effort_and_capacity(self.history, self.next_action, self.available_minutes);
+        self
+    }
+
+    pub(crate) fn compare(
+        &self,
+        other: &Self,
+        order: PriorityOrder,
+    ) -> (Ordering, Option<RankReason>) {
+        let capacity = self.capacity.cmp(&other.capacity);
+        if capacity != Ordering::Equal {
+            return (capacity, Some(RankReason::Capacity));
         }
-        result
-            .then_with(|| self.action.scope.work_id.cmp(&other.action.scope.work_id))
-            .then_with(|| self.action.action_id.cmp(&other.action.action_id))
+
+        for criterion in order.0 {
+            let (ordering, reason) = match criterion {
+                Criterion::GoalContribution => compare_values(
+                    criterion,
+                    self.contribution_to_remaining_goal,
+                    other.contribution_to_remaining_goal,
+                ),
+                Criterion::ExpectedProfit => compare_values(
+                    criterion,
+                    self.outlook.profit_minor,
+                    other.outlook.profit_minor,
+                ),
+                Criterion::WinLikelihood => compare_values(
+                    criterion,
+                    self.outlook.win_likelihood,
+                    other.outlook.win_likelihood,
+                ),
+                Criterion::Continuity => {
+                    compare_values(criterion, self.outlook.continuity, other.outlook.continuity)
+                }
+                Criterion::Confidence => {
+                    compare_values(criterion, self.outlook.confidence, other.outlook.confidence)
+                }
+                Criterion::RequiredTime => {
+                    compare_values(criterion, self.required_minutes, other.required_minutes)
+                }
+            };
+            if ordering != Ordering::Equal {
+                return (ordering, Some(reason));
+            }
+        }
+
+        let stable = self
+            .action
+            .scope
+            .work_id
+            .cmp(&other.action.scope.work_id)
+            .then_with(|| self.action.action_id.cmp(&other.action.action_id));
+        (
+            stable,
+            (stable != Ordering::Equal).then_some(RankReason::StableOrder),
+        )
+    }
+}
+
+fn effort_and_capacity(
+    history: History,
+    next_action: NextAction,
+    available_minutes: u32,
+) -> (Option<u32>, Capacity) {
+    let required_minutes = history
+        .previous_effort
+        .map(|effort| effort.minutes)
+        .or(history.planned_minutes);
+    let capacity = match (next_action, required_minutes) {
+        (NextAction::WaitForReply, _) => Capacity::WaitingForReply,
+        (_, None) => Capacity::TimeUnknown,
+        (_, Some(minutes)) if minutes <= available_minutes => Capacity::Fits,
+        _ => Capacity::OverAvailableTime,
+    };
+    (required_minutes, capacity)
+}
+
+fn compare_values<T: Ord>(
+    criterion: Criterion,
+    left: Option<T>,
+    right: Option<T>,
+) -> (Ordering, RankReason) {
+    match (left, right) {
+        (Some(left), Some(right)) => {
+            let ordering = if criterion == Criterion::RequiredTime {
+                left.cmp(&right)
+            } else {
+                right.cmp(&left)
+            };
+            (ordering, RankReason::Criterion(criterion))
+        }
+        (left, right) => (right.cmp(&left), RankReason::KnownValue(criterion)),
     }
 }
 
@@ -236,19 +325,32 @@ pub fn rank(
     order: PriorityOrder,
     candidates: &[Candidate],
 ) -> Vec<Priority> {
+    let eligible = candidates.iter().filter_map(|candidate| {
+        candidate
+            .next_action(session, purpose)
+            .map(|next_action| (*candidate, next_action, ()))
+    });
+    rank_eligible(goal, available_minutes, order, eligible)
+        .into_iter()
+        .map(|(priority, ())| priority)
+        .collect()
+}
+
+pub(crate) fn rank_eligible<T>(
+    goal: Goal,
+    available_minutes: u32,
+    order: PriorityOrder,
+    candidates: impl IntoIterator<Item = (Candidate, NextAction, T)>,
+) -> Vec<(Priority, T)> {
     let mut ranked: Vec<_> = candidates
-        .iter()
-        .filter(|candidate| {
-            candidate.status == ActionStatus::Ready
-                && can_read(
-                    session,
-                    purpose,
-                    candidate.action.scope,
-                    candidate.current_grant,
-                )
+        .into_iter()
+        .map(|(candidate, next_action, evidence)| {
+            (
+                Priority::from_candidate(&candidate, next_action, goal, available_minutes),
+                evidence,
+            )
         })
-        .filter_map(|candidate| Priority::from_candidate(candidate, goal, available_minutes))
         .collect();
-    ranked.sort_by(|left, right| left.compare(right, order));
+    ranked.sort_by(|(left, _), (right, _)| left.compare(right, order).0);
     ranked
 }

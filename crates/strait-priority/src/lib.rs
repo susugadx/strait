@@ -5,6 +5,7 @@ use strait_policy::{Grant, Operation, Purpose, Session, WorkScope, authorize};
 
 pub mod priority;
 pub mod revisit;
+pub mod sales;
 
 /// 同じ仕事の中で行動を識別し、その現行版を指す。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
