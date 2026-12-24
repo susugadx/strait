@@ -26,16 +26,18 @@ const report = {
   next_steps: '受付台帳と計測の対象範囲を確認する。',
 };
 const writes = [];
+const publicationWrites = [];
 const unexpectedRequests = [];
 const errors = [];
 let lostResponses = 0;
+let nextPublicationPost;
 
 const browser = await chromium.launch({ executablePath: process.env.STRAIT_CHROMIUM });
 
 async function open(width, session, loseFirstSave) {
   const { origin, token } = session;
   const context = await browser.newContext({
-    viewport: { width, height: width === 375 ? 812 : 960 }, serviceWorkers: 'block',
+    viewport: { width, height: width === 375 ? 812 : 960 }, serviceWorkers: 'block', timezoneId: 'UTC',
   });
   const page = await context.newPage();
   page.setDefaultTimeout(7500);
@@ -47,7 +49,9 @@ async function open(width, session, loseFirstSave) {
       unexpectedRequests.push(request.resourceType());
       return route.abort();
     }
-    if (request.method() === 'GET') return route.continue();
+    if (request.method() === 'GET' && (url.pathname === '/' || url.pathname === '/favicon.ico' || url.pathname.startsWith('/assets/'))) {
+      return route.continue();
+    }
     if (request.method() === 'POST' && url.pathname === '/api/context') return route.continue();
     if (request.method() === 'POST' && url.pathname === '/api/work') {
       const body = request.postDataJSON();
@@ -63,6 +67,15 @@ async function open(width, session, loseFirstSave) {
           lostResponses += 1;
           return route.abort();
         }
+        return route.continue();
+      }
+    }
+    if (nextPublicationPost && session.purpose === 'acquisition' && request.method() === 'POST'
+      && url.pathname === nextPublicationPost.path) {
+      const body = request.postDataJSON();
+      if (Object.entries(nextPublicationPost.fields).every(([key, value]) => body?.[key] === value)) {
+        nextPublicationPost = undefined;
+        publicationWrites.push(body.operation);
         return route.continue();
       }
     }
@@ -207,6 +220,112 @@ async function reviseArticle(page, session) {
   assert.deepEqual(await page.getByTestId('evidence').evaluateAll(items => items.map(item => item.dataset.revision)), ['2', '1']);
 }
 
+async function showObservationEvidence(version, { outcome_id, source_id, source_revision }) {
+  await version.getByText('2025/02/01 10:00 〜 2025/02/08 10:00 未満（UTC+09:00）', { exact: true }).waitFor();
+  await version.getByText(`観測ID ${outcome_id}`, { exact: true }).waitFor();
+  await version.getByText(`申告資料 ${source_id} · 第 ${source_revision} 版`, { exact: true }).waitFor();
+}
+
+async function recordPublication(page, kind, { artifact_id, revision, note, performed_at, review_at }) {
+  await saved(page, kind, revision, artifact_id).click();
+  const desk = page.locator(`[data-testid="action-desk"][data-artifact-id="${artifact_id}"][data-revision="${revision}"]`);
+  await desk.getByTestId('new-action').click();
+  await desk.locator('#disposition').selectOption('accepted');
+  await desk.locator('#action-note').fill(note);
+  await desk.locator('#performed-at').fill(performed_at);
+  await desk.locator('#review-at').fill(review_at);
+  nextPublicationPost = {
+    path: '/api/action', fields: { operation: 'record_action', artifact_id, revision, note, disposition: 'accepted' },
+  };
+  await desk.getByTestId('save-action').click();
+  const published = desk.getByTestId('action-item');
+  await published.getByTestId('action-state').filter({ hasText: /^実施済み$/u }).waitFor();
+  await published.getByText(note, { exact: true }).waitFor();
+  await published.getByText('この施策の結果はまだ記録されていません。', { exact: true }).waitFor();
+  return desk;
+}
+
+async function recordSocialPublication(page, session) {
+  const social = await checkpoint('record-social-action');
+  await refreshFromKeyboard(page);
+  const desk = await recordPublication(page, 'social', social);
+  await checkpoint('social-action-recorded');
+
+  const revised = await checkpoint('record-revised-article');
+  const otherDesk = await recordPublication(page, 'article', revised);
+  await checkpoint('revised-article-recorded');
+
+  const { action_id, implementation_id, other_action_id, period, pending_note, measured_note } =
+    await checkpoint('observe-publication');
+  const selected = saved(page, 'social', social.revision, social.artifact_id);
+  await selected.click();
+  const item = desk.locator(`[data-testid="action-item"][data-action-id="${action_id}"]`);
+  await item.getByTestId('outcome-new').click();
+  const form = item.getByTestId('outcome-form');
+  await form.locator('[name="metric"]').selectOption('visits');
+  await form.locator('[name="status"]').selectOption('not_collected');
+  await form.locator('[name="start"]').fill(period.start_at.slice(0, 16));
+  await form.locator('[name="end"]').fill(period.end_at.slice(0, 16));
+  await form.locator('[name="zone"]').fill(period.time_zone);
+  await form.locator('[name="note"]').fill(pending_note);
+  assert.equal(await form.locator('[name="value"]').count(), 0);
+  nextPublicationPost = {
+    path: '/api/outcome', fields: { operation: 'record_outcome', implementation_id, expected_revision: 0 },
+  };
+  await form.getByTestId('outcome-save').click();
+  const pending = item.locator('[data-testid="outcome-event"][data-revision="1"]');
+  await pending.getByText('未取得', { exact: true }).waitFor();
+  await pending.getByText(pending_note, { exact: true }).waitFor();
+  assert.equal(await pending.getByText('0 件', { exact: true }).count(), 0);
+  await checkpoint('observation-recorded');
+  const pendingEvidence = await checkpoint('correct-observation');
+  await showObservationEvidence(pending, pendingEvidence);
+
+  await pending.getByTestId('outcome-correct').click();
+  await form.locator('[name="status"]').selectOption('final');
+  await form.locator('[name="value"]').fill('0');
+  await form.locator('[name="note"]').fill(measured_note);
+  nextPublicationPost = {
+    path: '/api/outcome',
+    fields: { operation: 'record_outcome', implementation_id, outcome_id: pendingEvidence.outcome_id, expected_revision: 1 },
+  };
+  await form.getByTestId('outcome-save').click();
+  const measured = item.locator(`[data-testid="outcome-event"][data-outcome-id="${pendingEvidence.outcome_id}"][data-revision="2"]`);
+  await measured.getByText('確定', { exact: true }).waitFor();
+  await measured.getByText('0 件', { exact: true }).waitFor();
+  await measured.getByText(measured_note, { exact: true }).waitFor();
+  await checkpoint('observation-corrected');
+  const measuredEvidence = await checkpoint('check-correction');
+
+  await refreshFromKeyboard(page);
+  for (const unimplemented of [saved(page, 'article', 1, session.original), saved(page, 'site', 1)]) {
+    await unimplemented.click();
+    await page.getByTestId('action-desk').getByText('この版の記録はまだありません。', { exact: true }).waitFor();
+    assert.equal(await page.getByTestId('outcome-event').count(), 0);
+  }
+  await saved(page, 'article', revised.revision, revised.artifact_id).click();
+  const otherItem = otherDesk.locator(`[data-testid="action-item"][data-action-id="${other_action_id}"]`);
+  await otherItem.getByTestId('action-state').filter({ hasText: /^実施済み$/u }).waitFor();
+  await otherItem.getByText(revised.note, { exact: true }).waitFor();
+  await otherItem.getByText('この施策の結果はまだ記録されていません。', { exact: true }).waitFor();
+  assert.equal(await page.getByTestId('outcome-event').count(), 0);
+
+  await selected.click();
+  await item.getByText(social.note, { exact: true }).waitFor();
+  await pending.getByText('未取得', { exact: true }).waitFor();
+  await measured.getByText('0 件', { exact: true }).waitFor();
+  await showObservationEvidence(pending, pendingEvidence);
+  await showObservationEvidence(measured, measuredEvidence);
+  assert.equal(await page.getByTestId('outcome-event').count(), 2);
+  await showEvidence(page, session.old_source, session.old_note);
+  assert.equal(await page.locator('#comparison').getByTestId('evidence').count(), 1);
+  const mentioned = page.getByTestId('mentioned-article');
+  assert.equal(await mentioned.getAttribute('data-artifact-id'), session.original);
+  assert.equal(await mentioned.getAttribute('data-revision'), '1');
+  await widthFits(page);
+  await checkpoint('outcomes-recorded');
+}
+
 async function reviseReport(page, session) {
   const original = saved(page, 'report', 1, session.original);
   await original.click();
@@ -267,11 +386,13 @@ try {
   else await reviseReport(later, session);
   await widthFits(later);
   await checkpoint('revised');
+  if (isAcquisition) await recordSocialPublication(later, session);
   await checkpoint('revoked');
+  if (isAcquisition) await saved(later, 'article', 2, session.original).click();
   await fill(later, { body: '許諾撤回後の編集を保存しようとする。' });
   await later.getByTestId('save-draft').click();
   await later.getByRole('heading', { name: 'この仕事を開けません' }).waitFor();
-  for (const id of ['saved-draft', 'evidence', 'comparison-table', 'mentioned-article']) {
+  for (const id of ['saved-draft', 'evidence', 'comparison-table', 'mentioned-article', 'action-desk', 'outcome-event']) {
     assert.equal(await later.getByTestId(id).count(), 0);
   }
   assert.equal(await later.locator('#body').count(), 0);
@@ -280,6 +401,7 @@ try {
   assert.deepEqual(unexpectedRequests, []);
   assert.deepEqual(errors, []);
   assert.equal(writes.length, isAcquisition ? 6 : 4);
+  assert.deepEqual(publicationWrites, isAcquisition ? ['record_action', 'record_action', 'record_outcome', 'record_outcome'] : []);
 } finally {
   await browser.close();
   process.stdin.destroy();

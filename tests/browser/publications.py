@@ -1,11 +1,15 @@
 """自社集客と顧客運用を、隔離した Web と専用 MCP から試す。"""
+from datetime import datetime, timezone
 from pathlib import Path
 from subprocess import Popen, PIPE
 import sys
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1] / name) for name in ("local", "mcp")]
-from lab import laboratory
+from actions import PERFORMED, REVIEW, allow_actions, check_event
 from folio import configure, correct
+from lab import laboratory
+from outcome_store import allow as allow_outcomes
+from outcomes import check_event_fields, correction, observation, read_both
 from client import McpClient
 from browser_steps import expect
 
@@ -55,12 +59,104 @@ def check_saved(work, original, latest):
         assert revised["comparison"]["assessment"] == "both_decreased_cause_unknown"
 
 
+def assert_publication_counts(lab, implementations, outcomes):
+    counts = lab.sql("""
+        SELECT (SELECT count(*) FROM strait.implementations),
+               (SELECT count(*) FROM strait_lab.action_receipts),
+               (SELECT count(*) FROM strait.outcomes),
+               (SELECT count(*) FROM strait_lab.outcome_receipts),
+               (SELECT count(*) FROM strait.work_runs WHERE is_measurement),
+               (SELECT count(*) FROM strait_jobs.outbox),
+               (SELECT count(*) FROM strait_lab.contact_events);
+    """)
+    assert tuple(map(int, counts.split("|"))) == (implementations, implementations, outcomes, outcomes, outcomes, 0, 0)
+
+
+def enter_publication(browser, step, saved, note):
+    target = {key: saved[key] for key in ("artifact_id", "revision")}
+    action = {
+        **target, "disposition": "accepted", "note": note,
+        "performed_at": PERFORMED, "review_at": REVIEW,
+    }
+    expect(browser, step, {
+        **target, "note": note,
+        **{key: datetime.fromisoformat(action[key]).astimezone(timezone.utc).isoformat(timespec="minutes")[:16]
+           for key in ("performed_at", "review_at")},
+    })
+    return action
+
+
+def record_social_publication(lab, browser, client, work):
+    scope = work["scope"]
+    read = {"operation": "read_work", "scope": scope}
+    social, = (draft for draft in work["drafts"] if draft["draft"]["kind"] == "social")
+    revised, = (draft for draft in work["drafts"]
+                if draft["draft"]["kind"] == "article" and draft["revision"] == 2)
+    allow_actions(lab, scope)
+    allow_outcomes(lab, scope["purpose"])
+    action = enter_publication(browser, "record-social-action", social,
+                               "架空のSNS原稿を手動で公開したという記録。")
+    expect(browser, "social-action-recorded")
+    implemented = read_both(lab, client, read)
+    event, = implemented["actions"]
+    check_event(event, {**action, "action_id": event["action_id"]})
+    assert implemented["drafts"] == work["drafts"] and implemented["outcomes"] == []
+    assert_publication_counts(lab, 1, 0)
+
+    other_action = enter_publication(browser, "record-revised-article", revised,
+                                     "改訂版の記事を手動で差し替えたという架空の記録。")
+    expect(browser, "revised-article-recorded")
+    with_other = read_both(lab, client, read)
+    original, other = with_other["actions"]
+    assert original == event
+    check_event(other, {**other_action, "action_id": other["action_id"]})
+    assert other["action_id"] != event["action_id"]
+    assert other["implementation_id"] != event["implementation_id"]
+    assert with_other == {**implemented, "actions": [event, other]}
+    assert_publication_counts(lab, 2, 0)
+
+    first = observation(scope, event["implementation_id"])
+    first["period"]["end_at"] = REVIEW
+    second = correction(first)
+    expect(browser, "observe-publication", {
+        "action_id": event["action_id"], "implementation_id": event["implementation_id"],
+        "other_action_id": other["action_id"], "period": first["period"],
+        "pending_note": first["note"], "measured_note": second["note"],
+    })
+    expect(browser, "observation-recorded")
+    before = read_both(lab, client, read)
+    pending, = before["outcomes"]
+    outcome_id = pending["outcome_id"]
+    check_event_fields(pending, {**first, "outcome_id": outcome_id}, 1)
+    assert before == {**with_other, "outcomes": [pending]}
+    assert_publication_counts(lab, 2, 1)
+
+    expect(browser, "correct-observation", pending)
+    expect(browser, "observation-corrected")
+    recorded = read_both(lab, client, read)
+    unchanged, measured = recorded["outcomes"]
+    assert unchanged == pending
+    check_event_fields(measured, {**second, "outcome_id": outcome_id}, 2)
+    for key in ("source_id", "measurement_run_id"):
+        assert measured[key] != pending[key]
+    assert recorded == {**before, "outcomes": [pending, measured]}
+    assert_publication_counts(lab, 2, 2)
+    expect(browser, "check-correction", measured)
+    expect(browser, "outcomes-recorded")
+
+
 def exercise(lab, purpose):
     scope = configure(lab, purpose)
     with Popen(["node", str(Path(__file__).with_name("publications.mjs"))],
                stdin=PIPE, stdout=PIPE, text=True) as browser:
         try:
             with lab.http():
+                if purpose == "acquisition":
+                    initial = read_work(lab, scope)
+                    memo, = initial["sources"]
+                    assert isinstance(memo["content"], str)
+                    assert initial["drafts"] == initial["actions"] == initial["outcomes"] == []
+                    assert_publication_counts(lab, 0, 0)
                 open_browser(browser, lab, scope)
                 expect(browser, "response-lost")
                 assert_revisions(lab, scope, 1)
@@ -97,6 +193,8 @@ def exercise(lab, purpose):
                 check_saved(current["result"], original, latest)
                 count = len(current["result"]["drafts"])
                 assert_revisions(lab, scope, count)
+                if purpose == "acquisition":
+                    record_social_publication(lab, browser, client, current["result"])
 
                 lab.sql("DELETE FROM strait.work_grants WHERE business_id=:'business' "
                         "AND purpose=:'purpose' AND work_id=:'work' AND entry IN ('web','mcp');",
@@ -106,7 +204,11 @@ def exercise(lab, purpose):
                 expect(browser, "revoked")
                 assert browser.wait(timeout=20) == 0
                 assert_revisions(lab, scope, count)
-                assert lab.sql("SELECT count(*) FROM strait_jobs.outbox") == "0"
+                if purpose == "acquisition":
+                    assert_publication_counts(lab, 2, 2)
+                    print("PASS: SNS原稿と記事改訂版の手動実施記録・SNSの未取得と確定0件・Web/MCPの版別再取得")
+                else:
+                    assert lab.sql("SELECT count(*) FROM strait_jobs.outbox") == "0"
         finally:
             if browser.poll() is None:
                 browser.kill()
