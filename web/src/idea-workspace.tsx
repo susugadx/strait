@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
-import { ApiError } from './api.ts';
+import { deadlineTime } from './actions.ts';
+import { ApiError, matchesScope } from './api.ts';
 import {
   changedIdeaFields, type ComparedField, buildEstimates, buildInitial, buildPlan, buildResult, decisions, dueReevaluations, estimateFields, optionKey,
   saveIdeas, sourceKey, type EstimateField,
@@ -9,12 +10,16 @@ import {
 import { displayId, periodLabel } from './model.ts';
 import type { SourceVersion } from './contract.ts';
 import type { Connection } from './submission.tsx';
+import { useReviewTime } from './use-review-time.ts';
 import { Shell } from './workspace.tsx';
 import './ideas.css';
 
 type Notice = { message: string; error: boolean };
 type Attempt = { request: IdeaSave; revision: number; select?: OptionRef };
 type Submit = (request: IdeaSave | string, values: FormData, select?: OptionRef) => void;
+type EditForm = 'plan' | 'result' | 'estimates';
+type SelectionFocus = 'option' | { resultId: string };
+type DraftInput = { key?: string; form: 'initial' | EditForm; values: FormData };
 
 function field(values: FormData, name: string) {
   const value = values.get(name);
@@ -234,10 +239,17 @@ function Sources({ sources, refs }: { sources: IdeaRecord['sources']; refs: Sour
   </details>;
 }
 
-function ResultHistory({ rows, sources }: { rows: IdeaResult[]; sources: IdeaRecord['sources'] }) {
+function resultLabel(item: IdeaResult, ids: string[]) {
+  return decisions[item.decision] + ' · ' + periodLabel(item.period) + ' · 判断 ' + displayId(item.result_id, ids);
+}
+
+function ResultHistory({ rows, sources, resultIds }: {
+  rows: IdeaResult[]; sources: IdeaRecord['sources']; resultIds: string[];
+}) {
   if (!rows.length) return <p className="ideas-meta" data-testid="ideas-no-result">試験結果は未記録です。</p>;
   return <ul className="ideas-results" aria-label="この版の試験結果">
-    {rows.map(item => <li key={item.result_id} data-testid="ideas-result" data-result-id={item.result_id}>
+    {rows.map(item => <li key={item.result_id} tabIndex={-1} aria-label={resultLabel(item, resultIds)}
+      data-testid="ideas-result" data-result-id={item.result_id}>
       <p><span className="pill">{decisions[item.decision]}</span></p>
       <dl className="ideas-details">
         <dt>観測期間</dt><dd>{periodLabel(item.period)}</dd>
@@ -335,22 +347,23 @@ export function IdeaWorkspace({ token, work, activity, reload }: Omit<Connection
   work: IdeasWork; reload: () => Promise<IdeasWork | undefined>;
 }) {
   const panel = useRef<HTMLDivElement>(null);
-  const restore = useRef<{ confirmed: IdeasWork; target?: string; values: FormData } | null>(null);
+  const restore = useRef<(DraftInput & { confirmed: IdeasWork }) | null>(null);
   const inFlight = useRef(false);
   const status = useRef<HTMLDivElement>(null);
   const detail = useRef<HTMLElement>(null);
-  const focusDetail = useRef(false);
+  const focusSelection = useRef<SelectionFocus | null>(null);
   const [checking, setChecking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState<Attempt>();
   const [notice, setNotice] = useState<Notice>();
   const [selection, setSelection] = useState<OptionRef>();
-  const [edit, setEdit] = useState<{ key: string; form: 'trial' | 'estimates' }>();
-  const [checkedAt, setCheckedAt] = useState(() => new Date().toISOString());
+  const [edit, setEdit] = useState<{ key: string; form: EditForm }>();
 
   const operationInProgress = busy || !!activity || checking;
   const frozen = operationInProgress || !!pending;
   const record = work.record;
+  const resultIds = record?.results.map(result => result.result_id) ?? [];
+  const now = useReviewTime(record?.results.map(result => deadlineTime(result.reevaluate_at)) ?? []);
   const latest = new Map<string, IdeaOption>();
   for (const row of record?.options ?? []) {
     const { option_id, revision } = row.option;
@@ -360,12 +373,14 @@ export function IdeaWorkspace({ token, work, activity, reload }: Omit<Connection
   const selected = selection && record?.options.find(row => optionKey(row.option) === optionKey(selection))
     || latest.values().next().value;
   const key = selected && optionKey(selected.option);
-  const editing = edit && edit.key === key ? edit.form : undefined;
-  const editingBeforeSave = editing && !pending;
-  const navigationDisabled = operationInProgress || editingBeforeSave;
   const current = selected && latest.get(selected.option.option_id);
   const latestSelected = selected && current === selected;
-  const canEdit = selected && (selected.test_plan || latestSelected);
+  const trialForm = selected?.test_plan ? 'result' : latestSelected ? 'plan' : undefined;
+  const editing = edit && edit.key === key && (edit.form === 'estimates' ? latestSelected : edit.form === trialForm)
+    ? edit.form : undefined;
+  const form = record ? editing : 'initial';
+  const editingBeforeSave = editing && !pending;
+  const navigationDisabled = operationInProgress || editingBeforeSave;
   const optionIds = [...latest.keys()];
   const comparison = [...latest.values()];
   const hasComparisonDetails = comparison.some(row =>
@@ -374,27 +389,35 @@ export function IdeaWorkspace({ token, work, activity, reload }: Omit<Connection
   // 再読中は入力を DOM から外す。閲覧できた同じ仕事・案・版のフォームだけに戻す。
   useLayoutEffect(() => {
     const draft = restore.current;
-    if (!draft || activity || checking || busy || draft.confirmed !== work) return;
+    if (!draft || operationInProgress || draft.confirmed !== work) return;
     restore.current = null;
-    if (draft.target !== key) return;
-    const form = panel.current?.querySelector('form.draft-form');
-    if (!(form instanceof HTMLFormElement)) return;
+    if (frozen || draft.key !== key || draft.form !== form) {
+      setEdit(undefined);
+      return;
+    }
+    const editor = panel.current?.querySelector<HTMLFormElement>('form.draft-form');
+    if (!editor) return;
     draft.values.forEach((value, name) => {
-      const input = form.elements.namedItem(name);
+      const input = editor.elements.namedItem(name);
       if (typeof value === 'string' && (input instanceof HTMLInputElement
         || input instanceof HTMLSelectElement || input instanceof HTMLTextAreaElement)) input.value = value;
     });
-  }, [activity, checking, busy, key, work]);
+  }, [form, frozen, key, operationInProgress, work]);
 
-  const due = record && !activity && !checking ? dueReevaluations(record, checkedAt) : [];
+  const due = record && !activity && !checking ? dueReevaluations(record, new Date(now).toISOString()) : [];
 
   useLayoutEffect(() => {
-    if (activity || checking) return;
-    if (focusDetail.current && detail.current) {
-      focusDetail.current = false;
-      detail.current.focus();
+    const focus = focusSelection.current;
+    focusSelection.current = null;
+    if (activity || checking || !focus) return;
+    if (focus === 'option') {
+      detail.current?.focus();
+      return;
     }
-  }, [activity, checking, key]);
+    const result = detail.current?.querySelector<HTMLLIElement>('[data-result-id="' + focus.resultId + '"]');
+    result?.focus({ preventScroll: true });
+    result?.scrollIntoView({ block: 'start' });
+  }, [activity, checking, selection]);
 
   useLayoutEffect(() => {
     if (activity || checking) return;
@@ -403,24 +426,42 @@ export function IdeaWorkspace({ token, work, activity, reload }: Omit<Connection
     }
   }, [activity, checking, notice]);
 
-  function select(ref: OptionRef, moveFocus: boolean) {
+  function select(ref: OptionRef, focus: SelectionFocus | null = null) {
     if (navigationDisabled || inFlight.current) return;
-    focusDetail.current = moveFocus;
-    setSelection(ref);
+    restore.current = null;
+    focusSelection.current = focus;
+    // 同じ案・版への操作でも、選択を描画してから移動先へフォーカスする。
+    setSelection({ ...ref });
     setEdit(undefined);
-    if (moveFocus && optionKey(ref) === key) {
-      focusDetail.current = false;
-      detail.current?.focus();
+  }
+
+  function captureDraft(values?: FormData): DraftInput | undefined {
+    if (frozen || !form) return;
+    const editor = panel.current?.querySelector<HTMLFormElement>('form.draft-form');
+    if (editor) return { key, form, values: values ?? new FormData(editor) };
+  }
+
+  async function reloadDraft(draft?: DraftInput) {
+    restore.current = null;
+    setChecking(true);
+    let confirmed: IdeasWork | undefined;
+    try {
+      confirmed = await reload();
+    } finally {
+      if (draft && confirmed && matchesScope(confirmed.scope, work.scope)) {
+        restore.current = { ...draft, confirmed };
+      } else if (draft) {
+        setEdit(undefined);
+      }
     }
   }
 
   async function refresh() {
     if (inFlight.current || checking || activity === 'refreshing') return;
     inFlight.current = true;
-    setChecking(true);
-    setCheckedAt(new Date().toISOString());
+    const draft = captureDraft();
     try {
-      await reload();
+      await reloadDraft(draft);
     } finally {
       setChecking(false);
       inFlight.current = false;
@@ -431,6 +472,7 @@ export function IdeaWorkspace({ token, work, activity, reload }: Omit<Connection
     if (inFlight.current || activity || checking || (pending && pending !== attempt)) return;
     inFlight.current = true;
     restore.current = null;
+    const draft = values && captureDraft(values);
     setBusy(true);
     setNotice(undefined);
     try {
@@ -455,14 +497,7 @@ export function IdeaWorkspace({ token, work, activity, reload }: Omit<Connection
         setNotice({ message, error: true });
         if (error.code !== 'denied') setPending(undefined);
         if (error.code === 'invalid_input' || error.code === 'too_large') return;
-        setChecking(true);
-        const confirmed = await reload();
-        if (values && confirmed && (selected
-          ? confirmed.record?.options.some(row => optionKey(row.option) === key)
-          : confirmed.record === null)) {
-          setSelection(selected?.option);
-          restore.current = { confirmed, target: key, values };
-        }
+        await reloadDraft(draft);
         return;
       }
       setChecking(true);
@@ -483,8 +518,14 @@ export function IdeaWorkspace({ token, work, activity, reload }: Omit<Connection
     void send({ request, revision: (work.revision ?? 0) + 1, select }, values);
   }
 
-  function updateEdit(form?: 'trial' | 'estimates') {
-    setEdit(key && form ? { key, form } : undefined);
+  function updateEdit(form?: EditForm) {
+    restore.current = null;
+    if (form && selected && key) {
+      setSelection(selected.option);
+      setEdit({ key, form });
+    } else {
+      setEdit(undefined);
+    }
     setNotice(undefined);
   }
 
@@ -535,7 +576,7 @@ export function IdeaWorkspace({ token, work, activity, reload }: Omit<Connection
                         return <li key={id} data-testid="ideas-comparison-option" data-option-id={id} data-revision={row.option.revision}>
                           <button type="button" className="candidate-card" data-testid="ideas-option"
                             data-option-id={id} aria-pressed={selected.option.option_id === id} disabled={navigationDisabled}
-                            onClick={() => select(row.option, true)}>
+                            onClick={() => select(row.option, 'option')}>
                             <strong>{row.name}</strong>
                             <span className="ideas-card-proposal">{row.proposal}</span>
                             <span className="ideas-meta">案 {displayId(id, optionIds)} · 第 {row.option.revision} 版</span>
@@ -553,14 +594,15 @@ export function IdeaWorkspace({ token, work, activity, reload }: Omit<Connection
                   <ul className="ideas-results">
                     {due.map(({ option: row, result }) => <li key={result.result_id}>
                       <p className="ideas-meta">
-                        {decisions[result.decision]} · <time dateTime={result.reevaluate_at}>{result.reevaluate_at}</time>
+                        再評価日時 <time dateTime={result.reevaluate_at}>{result.reevaluate_at}</time>
                       </p>
                       <p className="ideas-review-reason">{result.reason}</p>
                       <button type="button" className="button secondary ideas-review-target" data-testid="ideas-due-review"
                         data-result-id={result.result_id} data-option-id={row.option.option_id}
                         data-revision={row.option.revision} disabled={navigationDisabled}
-                        onClick={() => select(row.option, true)}>
-                        {row.name} · 案 {displayId(row.option.option_id, optionIds)} · 第 {row.option.revision} 版を開く
+                        onClick={() => select(result.option, { resultId: result.result_id })}>
+                        {row.name} · 案 {displayId(row.option.option_id, optionIds)} · 第 {row.option.revision} 版
+                        <br />{resultLabel(result, resultIds)}を開く
                       </button>
                     </li>)}
                   </ul>
@@ -572,7 +614,7 @@ export function IdeaWorkspace({ token, work, activity, reload }: Omit<Connection
                   <label className="ideas-version">案の版
                     <select data-testid="ideas-version" value={selected.option.revision} disabled={navigationDisabled} onChange={event => {
                       const ref = { ...selected.option, revision: Number(event.target.value) };
-                      select(ref, false);
+                      select(ref);
                     }}>
                       {record.options.filter(row => row.option.option_id === selected.option.option_id)
                         .sort((a, b) => b.option.revision - a.option.revision).map(row =>
@@ -584,30 +626,29 @@ export function IdeaWorkspace({ token, work, activity, reload }: Omit<Connection
                   <OptionDetail row={selected} sources={record.sources} />
                   <div className="ideas-history" key={key}>
                     <h3>試験結果と判断の履歴</h3>
-                    <ResultHistory
-                      rows={record.results.filter(item => optionKey(item.option) === key)} sources={record.sources} />
+                    <ResultHistory rows={record.results.filter(item => optionKey(item.option) === key)}
+                      sources={record.sources} resultIds={resultIds} />
                     <div className="ideas-controls">
-                      {canEdit && <button type="button" className="button secondary ideas-edit-toggle"
-                        data-testid={selected.test_plan ? 'ideas-add-result' : 'ideas-add-plan'} aria-expanded={editing === 'trial'}
-                        disabled={frozen || editing === 'estimates'} onClick={() => updateEdit(editing ? undefined : 'trial')}>
-                        {editing === 'trial' ? '入力欄を閉じる' : selected.test_plan ? '結果を追記する' : '試験計画を追加する'}
+                      {trialForm && <button type="button" className="button secondary ideas-edit-toggle"
+                        data-testid={selected.test_plan ? 'ideas-add-result' : 'ideas-add-plan'} aria-expanded={editing === trialForm}
+                        disabled={frozen || editing === 'estimates'} onClick={() => updateEdit(editing ? undefined : trialForm)}>
+                        {editing === trialForm ? '入力欄を閉じる' : selected.test_plan ? '結果を追記する' : '試験計画を追加する'}
                       </button>}
                       {latestSelected && <button type="button" className="button secondary ideas-estimates-toggle"
                         data-testid="ideas-add-estimates" aria-expanded={editing === 'estimates'}
-                        disabled={frozen || editing === 'trial'} onClick={() => updateEdit(editing ? undefined : 'estimates')}>
+                        disabled={frozen || !!editing && editing !== 'estimates'} onClick={() => updateEdit(editing ? undefined : 'estimates')}>
                         {editing === 'estimates' ? '入力欄を閉じる' : '試算を入力する'}
                       </button>}
                     </div>
                     {editingBeforeSave && <p className="ideas-meta">
-                      案や版を切り替える前に、保存するか入力欄を閉じてください。保存せずに読み直すと入力は消えます。
+                      案や版を切り替える前に、保存するか入力欄を閉じてください。読み直した後も、この版を編集できる場合に入力が残ります。
                     </p>}
-                    {!latestSelected && editingBeforeSave && (editing === 'estimates' || !selected.test_plan) &&
-                      <p role="status">この版の入力は保存されていません。内容を控え、最新版を確認してください。</p>}
                     {editing === 'estimates'
                       && <EstimateForm work={work} row={selected} submit={submit} frozen={frozen} cancel={cancelEdit} />}
-                    {editing === 'trial' && (selected.test_plan
-                      ? <ResultForm work={work} target={selected.option} submit={submit} frozen={frozen} cancel={cancelEdit} />
-                      : <PlanForm work={work} target={selected.option} submit={submit} frozen={frozen} cancel={cancelEdit} />)}
+                    {editing === 'result'
+                      && <ResultForm work={work} target={selected.option} submit={submit} frozen={frozen} cancel={cancelEdit} />}
+                    {editing === 'plan'
+                      && <PlanForm work={work} target={selected.option} submit={submit} frozen={frozen} cancel={cancelEdit} />}
                   </div>
                 </section>
               </>}

@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState, type FormEvent } from 'react';
+import { Fragment, useState, type FormEvent } from 'react';
 import { reviewTime } from './actions.ts';
 import { ManuscriptPanel } from './manuscript-panel.tsx';
 import { ReportCheckPanel } from './report-check-panel.tsx';
@@ -9,6 +9,7 @@ import { ActionDesk, ActionSummary, useActionEditor } from './action-desk.tsx';
 import { draftLabel, isLatest, sameVersion, validText } from './model.ts';
 import { ReferenceDetails } from './references.tsx';
 import { UnitDownload } from './unit-download.tsx';
+import { useReviewTime } from './use-review-time.ts';
 import {
   buildDraft, editorKey, fields, fieldText, kindOf, kinds, memoKey, resolveSheet, sameSources, selectMemos, sourceRefs, versionRef,
   type Edit, type Field, type Kind, type References, type Selection, type SheetWork,
@@ -25,42 +26,6 @@ const bodyLabels = { article: '記事本文', social: '投稿本文', site: '修
 
 function label(kind: Kind, field: Field) {
   return field === 'body' ? bodyLabels[kind] : labels[field];
-}
-
-// 一覧と選択中の履歴で同じ時刻を使う。表示の更新にサーバーへの再照会は不要。
-function useReviewTime(work: SheetWork) {
-  const [tick, refresh] = useState(0);
-  const now = Date.now();
-  let hasDeadline = false;
-  let next = Infinity;
-  for (const draft of work.drafts) {
-    for (const history of draft.actions) {
-      const due = reviewTime(history);
-      if (!Number.isFinite(due)) continue;
-      hasDeadline = true;
-      if (due > now && due < next) next = due;
-    }
-  }
-  useEffect(() => {
-    // スリープや時計の変更中にはタイマーと現地時刻がずれることがある。
-    const resume = () => {
-      if (!document.hidden) refresh(tick => tick + 1);
-    };
-    document.addEventListener('visibilitychange', resume);
-    window.addEventListener('focus', resume);
-    return () => {
-      document.removeEventListener('visibilitychange', resume);
-      window.removeEventListener('focus', resume);
-    };
-  }, []);
-  useEffect(() => {
-    if (!hasDeadline || document.hidden) return;
-    // 直近の期日を優先し、すべて到来済みでも時計の巻き戻しを確認する。
-    const delay = Math.min(60_000, Math.max(0, next - Date.now()));
-    const timer = window.setTimeout(() => refresh(value => value + 1), delay);
-    return () => window.clearTimeout(timer);
-  }, [hasDeadline, next, now, tick]);
-  return now;
 }
 
 export function SheetWorkspace({ work, ...connection }: Connection & { work: SheetWork }) {
@@ -81,7 +46,7 @@ export function SheetWorkspace({ work, ...connection }: Connection & { work: She
   const key = editorKey(selection);
   const actionEditor = useActionEditor(key);
   const outcomeEditor = useOutcomeEditor(key);
-  const now = useReviewTime(work);
+  const now = useReviewTime(work.drafts.flatMap(draft => draft.actions.map(reviewTime)));
   const edit = edits[key];
   const sheet = resolveSheet(work, selection, edit);
   const { saved, kind, article, original, available } = sheet;
