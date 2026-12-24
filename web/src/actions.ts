@@ -1,5 +1,6 @@
 import type { Scope, Version } from './contract.ts';
 import { sameVersion, validText } from './model.ts';
+import type { Outcome } from './outcomes.ts';
 import { versionRef, type SheetPurpose, type SheetWork } from './sheet.ts';
 
 export const judgments = { deferred: '保留', accepted: '実施済み', rejected: '見送り' };
@@ -56,6 +57,81 @@ export function reviewTime(history: ActionHistory) {
 
 export function isDue(history: ActionHistory, now: number) {
   return reviewTime(history) <= now;
+}
+
+export const outcomeStatuses = {
+  not_collected: '未取得', failed: '取得失敗', missing: '欠測', provisional: '暫定', final: '確定',
+};
+
+export function outcomeStatus(outcome: Outcome): keyof typeof outcomeStatuses {
+  return outcome.observation_status === 'observed' ? outcome.finality : outcome.observation_status;
+}
+
+export function implementationOutcomes(history: readonly Outcome[], implementationId: string) {
+  const outcomes = history.filter(item => item.implementation_id === implementationId);
+  const latest = new Map<string, Outcome>();
+  for (const item of outcomes) {
+    const previous = latest.get(item.outcome_id);
+    if (!previous || item.revision > previous.revision) latest.set(item.outcome_id, item);
+  }
+  return { outcomes, latest };
+}
+
+export function outcomeCorrection(previous: Outcome, latest: Outcome | undefined) {
+  if (!latest || previous.revision >= latest.revision || previous.implementation_id !== latest.implementation_id
+    || previous.outcome_id !== latest.outcome_id) return;
+
+  // 読取の検証済み履歴では、同じ観測 ID の実施・指標・期間は訂正しても変わらない。
+  const before = outcomeStatus(previous);
+  const after = outcomeStatus(latest);
+  const delta = previous.observation_status === 'observed' && previous.finality === 'final'
+    && latest.observation_status === 'observed' && latest.finality === 'final'
+    ? latest.value - previous.value : null;
+  return {
+    latest, before, after, delta,
+    changes: {
+      status: before !== after,
+      count: previous.value !== latest.value,
+      source: previous.source_id !== latest.source_id || previous.source_revision !== latest.source_revision,
+      note: previous.note !== latest.note,
+    },
+  };
+}
+
+export function dueActions(histories: readonly ActionHistory[], outcomes: readonly Outcome[], now: number) {
+  const due: {
+    event: Exclude<ActionEvent, { disposition: 'rejected' }>;
+    results: Partial<Record<keyof typeof outcomeStatuses, number>>;
+  }[] = [];
+  for (const history of histories) {
+    const event = lastAction(history);
+    if (event.disposition === 'rejected' || !isDue(history, now)) continue;
+    const results: Partial<Record<keyof typeof outcomeStatuses, number>> = {};
+    if (event.disposition === 'accepted' && event.implementation_id) {
+      const { latest } = implementationOutcomes(outcomes, event.implementation_id);
+      for (const item of latest.values()) {
+        const status = outcomeStatus(item);
+        results[status] = (results[status] ?? 0) + 1;
+      }
+    }
+    due.push({ event, results });
+  }
+  return due.sort((left, right) => compareTime(left.event.review_at, right.event.review_at));
+}
+
+export function dueActionsForWork(work: Pick<SheetWork, 'drafts' | 'outcomes'>, now: number) {
+  return dueActions(work.drafts.flatMap(draft => draft.actions), work.outcomes, now);
+}
+
+export function dueActionGroups(due: ReturnType<typeof dueActions>) {
+  const accepted = due.filter(({ event }) => event.disposition === 'accepted');
+  return {
+    all: due,
+    deferred: due.filter(({ event }) => event.disposition === 'deferred'),
+    accepted,
+    unrecorded: accepted.filter(({ results }) => Object.keys(results).length === 0),
+    unconfirmed: accepted.filter(({ results }) => Object.keys(results).some(status => status !== 'final')),
+  };
 }
 
 export function actionTimeLabel(clock: Intl.DateTimeFormat, stamp: string) {

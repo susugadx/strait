@@ -1,5 +1,7 @@
 import { useId, useLayoutEffect, useState, type FormEvent } from 'react';
-import { actionClock, actionTimeLabel, type ActionEvent } from './actions.ts';
+import {
+  actionClock, actionTimeLabel, implementationOutcomes, outcomeCorrection, outcomeStatus, outcomeStatuses, type ActionEvent,
+} from './actions.ts';
 import type { Scope } from './contract.ts';
 import { periodLabel } from './model.ts';
 import { buildOutcome, startOutcome, type Outcome, type OutcomeEdit, type RecordOutcome } from './outcomes.ts';
@@ -7,9 +9,16 @@ import type { SheetPurpose } from './sheet.ts';
 import './outcome-desk.css';
 
 const metrics: Record<OutcomeEdit['metric'], string> = { receptions: '受付件数', visits: '訪問件数' };
-const statuses: Record<OutcomeEdit['status'], string> = {
-  provisional: '暫定', final: '確定', not_collected: '未取得', failed: '取得失敗', missing: '欠測',
-};
+const statusOptions: OutcomeEdit['status'][] = ['provisional', 'final', 'not_collected', 'failed', 'missing'];
+const signedCount = new Intl.NumberFormat('ja-JP', { signDisplay: 'exceptZero' });
+
+function countLabel(value: number | null) {
+  return value === null ? '実測値なし' : value.toLocaleString('ja-JP') + ' 件';
+}
+
+function sourceLabel(item: Outcome) {
+  return item.source_id + ' · 第 ' + item.source_revision + ' 版';
+}
 
 function hasCount(status: OutcomeEdit['status']) {
   return status === 'provisional' || status === 'final';
@@ -106,7 +115,7 @@ function OutcomeForm({ desk, inputKey, formId, previous }: {
       <label>状態
         <select name="status" disabled={locked} value={edit.status}
           onChange={input => change({ status: input.target.value as OutcomeEdit['status'] })}>
-          {Object.entries(statuses).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          {statusOptions.map(value => <option key={value} value={value}>{outcomeStatuses[value]}</option>)}
         </select>
       </label>
     </div>
@@ -164,14 +173,34 @@ function OutcomeForm({ desk, inputKey, formId, previous }: {
   </form>;
 }
 
+function OutcomeCorrection({ item, comparison }: {
+  item: Outcome; comparison: NonNullable<ReturnType<typeof outcomeCorrection>>;
+}) {
+  const { latest, before, after, delta, changes } = comparison;
+  const labels = [
+    changes.status && '状態', changes.count && '実測件数', changes.source && '申告資料', changes.note && '注記',
+  ].filter(Boolean);
+  return <details className="outcome-stale" data-testid="outcome-comparison">
+    <summary>最新版（第 {latest.revision} 版）と比較{labels.length ? ' · ' + labels.join('・') : ''}</summary>
+    <p className="outcome-help">同じ観測期間の訂正 · 第 {item.revision} 版 → 第 {latest.revision} 版</p>
+    {changes.status && <p>状態　{outcomeStatuses[before]} → {outcomeStatuses[after]}</p>}
+    {changes.count && <p>実測件数　{countLabel(item.value)} → {countLabel(latest.value)}</p>}
+    {changes.source && <p>申告資料　{sourceLabel(item)} → {sourceLabel(latest)}</p>}
+    {changes.note && <div>
+      <p className="outcome-note">第 {item.revision} 版の注記　{item.note}</p>
+      <p className="outcome-note">第 {latest.revision} 版の注記　{latest.note}</p>
+    </div>}
+    {labels.length === 0 && <p>状態・実測件数・申告資料・注記は同じです。</p>}
+    {delta !== null && <p data-testid="outcome-delta">確定件数の訂正差　{signedCount.format(delta)} 件</p>}
+  </details>;
+}
+
 export function OutcomeDesk(desk: OutcomeDeskProps) {
   const { event, history, allowed, editor, frozen, clearNotice } = desk;
   const id = useId();
   if (event.disposition !== 'accepted' || !event.implementation_id) return null;
   const implementation = event.implementation_id;
-  const outcomes = history.filter(item => item.implementation_id === implementation);
-  const latest = new Map<string, number>();
-  for (const { outcome_id, revision } of outcomes) latest.set(outcome_id, Math.max(latest.get(outcome_id) ?? 0, revision));
+  const { outcomes, latest } = implementationOutcomes(history, implementation);
   const clock = actionClock();
 
   function controls(suffix: string, previous?: Outcome) {
@@ -199,17 +228,18 @@ export function OutcomeDesk(desk: OutcomeDeskProps) {
     {outcomes.length > 0 && <ol className="outcome-history" aria-label="観測結果の履歴">
       {outcomes.map(item => {
         const suffix = item.outcome_id + '-' + item.revision;
-        const current = latest.get(item.outcome_id) === item.revision;
+        const newest = latest.get(item.outcome_id);
+        const current = newest?.revision === item.revision;
+        const comparison = outcomeCorrection(item, newest);
         const summaryId = id + '-' + suffix + '-summary';
-        const status = item.observation_status === 'observed' ? item.finality : item.observation_status;
         const editKey = editor.key(implementation, item);
         const staleEdit = allowed && !current ? editor.get(editKey) : undefined;
         return <li key={suffix} data-testid="outcome-event" data-outcome-id={item.outcome_id} data-revision={item.revision}>
           <div id={summaryId} tabIndex={-1}>
             <div className="outcome-summary">
               <strong>{metrics[item.metric]}</strong>
-              <span className="outcome-status">{statuses[status]}</span>
-              {item.value !== null && <span className="outcome-count">{item.value.toLocaleString('ja-JP')} 件</span>}
+              <span className="outcome-status">{outcomeStatuses[outcomeStatus(item)]}</span>
+              {item.value !== null && <span className="outcome-count">{countLabel(item.value)}</span>}
               <span className="outcome-version">第 {item.revision} 版{current && '（最新）'}</span>
             </div>
             <p className="outcome-help">{periodLabel(item.period)}</p>
@@ -219,12 +249,13 @@ export function OutcomeDesk(desk: OutcomeDeskProps) {
           <p className="outcome-help">記録日時　<time dateTime={item.observed_at} title={item.observed_at}>
             {actionTimeLabel(clock, item.observed_at)}
           </time></p>
-          <p className="outcome-help">申告資料 {item.source_id} · 第 {item.source_revision} 版</p>
+          <p className="outcome-help">申告資料 {sourceLabel(item)}</p>
+          {comparison && <OutcomeCorrection item={item} comparison={comparison} />}
           {allowed && current && controls(suffix, item)}
           {staleEdit && <details className="outcome-stale" data-testid="outcome-stale">
             <summary>以前の版に未保存の訂正があります</summary>
             <p>最新の版から訂正を開き、内容を確認してください。</p>
-            <p>{statuses[staleEdit.status]}{hasCount(staleEdit.status) && staleEdit.value && ' · ' + staleEdit.value + ' 件'}</p>
+            <p>{outcomeStatuses[staleEdit.status]}{hasCount(staleEdit.status) && staleEdit.value && ' · ' + staleEdit.value + ' 件'}</p>
             <p className="outcome-note">{staleEdit.note}</p>
             <button type="button" className="button secondary" disabled={frozen} onClick={() => {
               document.getElementById(summaryId)?.focus();
