@@ -13,7 +13,7 @@ async function checkpoint(event) {
   return JSON.parse(value);
 }
 
-async function open(browser, { origin, token }, writes, unexpected, errors) {
+async function open(browser, { origin, token, report }, writes, unexpected, errors) {
   const context = await browser.newContext({
     viewport: { width: 375, height: 812 }, serviceWorkers: 'block', timezoneId: 'UTC',
   });
@@ -30,7 +30,13 @@ async function open(browser, { origin, token }, writes, unexpected, errors) {
       }
       if (method === 'POST') {
         if (pathname === '/api/context') return route.continue();
-        if (pathname === '/api/work' && request.postDataJSON().operation === 'read_work') return route.continue();
+        if (pathname === '/api/work') {
+          const { operation } = request.postDataJSON();
+          if (operation === 'read_work' || (report && operation === 'save_draft')) return route.continue();
+        }
+        if (report && pathname === '/api/action' && request.postDataJSON().operation === 'record_action') {
+          return route.continue();
+        }
         if (pathname === '/api/outcome') {
           writes.push(request.postDataJSON());
           if (writes.length === 1) {
@@ -71,6 +77,107 @@ async function selectAction(page, action) {
   return item;
 }
 
+async function checkReport(page, pending) {
+  const comparison = page.locator('#comparison');
+  const rows = comparison.getByTestId('comparison-table').locator('tbody tr');
+  const reception = pending ? '未取得' : '0 件';
+  await rows.nth(1).getByText(reception, { exact: true }).waitFor();
+  assert.deepEqual(await rows.nth(0).getByRole('cell').allTextContents(), ['20 件', '10 件', '減少']);
+  assert.deepEqual(await rows.nth(1).getByRole('cell').allTextContents(), [
+    '8 件', reception, pending ? '不明' : '減少',
+  ]);
+  await comparison.getByTestId('assessment').getByText(
+    pending ? '確認できるまで判断を保留します。' : '原因は未確定です。', { exact: false },
+  ).waitFor();
+  const details = comparison.locator('details.report-sources');
+  if (!await details.evaluate(node => node.open)) await details.locator('summary').click();
+  const evidence = details.getByTestId('evidence');
+  assert.equal(await evidence.count(), 2);
+  // 架空資料の前期と後期は同じ版番号でも出典 ID と対象期間が異なる。
+  const sources = [
+    {
+      id: '00000000-0000-4000-8000-000000000302', revision: 1,
+      period: '2026/12/01 00:00 〜 2026/12/08 00:00 未満（UTC+09:00）', acquiredAt: '2026-12-16 00:00:00Z',
+    },
+    {
+      id: '00000000-0000-4000-8000-000000000303', revision: pending ? 1 : 2,
+      period: '2026/12/08 00:00 〜 2026/12/15 00:00 未満（UTC+09:00）',
+      acquiredAt: pending ? '2026-12-16 00:00:00Z' : '2026-12-17 00:00:00Z',
+    },
+  ];
+  for (const [index, { id, revision, period, acquiredAt }] of sources.entries()) {
+    const item = evidence.nth(index);
+    assert.equal(await item.getAttribute('data-revision'), String(revision));
+    await item.getByText(`第 ${revision} 版`, { exact: true }).waitFor();
+    await item.getByText(`出典 ID ${id}`, { exact: true }).waitFor();
+    await item.getByText(`資料の期間 ${period}`, { exact: true }).waitFor();
+    const acquired = item.locator('time').first();
+    await acquired.waitFor();
+    assert.equal(await acquired.innerText(), acquiredAt);
+  }
+}
+
+async function prepareReport(page, report) {
+  await checkReport(page, true);
+  assert.equal(await page.getByTestId('saved-draft').count(), 0);
+  for (const [name, value] of Object.entries(report.fields)) await page.locator('#' + name).fill(value);
+  await page.getByTestId('save-draft').click();
+  await page.getByTestId('saved-draft').getByText(report.fields.body, { exact: true }).waitFor();
+  await checkpoint('report-saved');
+  const version = await checkpoint('record-hold');
+  await savedVersion(page, 'saved-draft', version).click();
+  const desk = savedVersion(page, 'action-desk', version);
+  await desk.getByTestId('new-action').click();
+  await desk.locator('#disposition').selectOption('deferred');
+  await desk.locator('#action-note').fill(report.deferred_note);
+  await desk.locator('#review-at').fill(report.deferred_review_at.slice(0, 16));
+  await desk.getByTestId('save-action').click();
+  const pending = desk.locator('[data-testid="action-item"][data-disposition="deferred"]');
+  await pending.getByText(report.deferred_note, { exact: true }).waitFor();
+  assert.equal(await pending.getByTestId('outcome-new').count(), 0);
+  await checkpoint('report-deferred');
+
+  const actionId = await checkpoint('record-implementation');
+  const item = desk.locator(`[data-testid="action-item"][data-action-id="${actionId}"]`);
+  await item.getByTestId('resolve-action').click();
+  await desk.locator('#disposition').selectOption('accepted');
+  await desk.locator('#action-note').fill(report.implemented_note);
+  await desk.locator('#performed-at').fill(report.performed_at.slice(0, 16));
+  await desk.locator('#review-at').fill(report.review_at.slice(0, 16));
+  await desk.getByTestId('save-action').click();
+  await item.getByTestId('action-state').filter({ hasText: /^実施済み$/u }).waitFor();
+  await item.getByText(report.deferred_note, { exact: true }).waitFor();
+  await item.getByText(report.implemented_note, { exact: true }).waitFor();
+  await checkpoint('report-implemented');
+
+  const fields = await checkpoint('revise-report');
+  await page.locator('#refresh').click();
+  const latest = page.getByTestId('apply-latest');
+  await latest.waitFor();
+  await checkReport(page, true);
+  await latest.click();
+  await checkReport(page, false);
+  for (const [name, value] of Object.entries(fields)) await page.locator('#' + name).fill(value);
+  await page.getByTestId('save-draft').click();
+
+  const revised = { ...version, revision: 2 };
+  const revisedDraft = savedVersion(page, 'saved-draft', revised);
+  await revisedDraft.getByText(fields.body, { exact: true }).waitFor();
+  await revisedDraft.click();
+  await checkReport(page, false);
+  const revisedDesk = savedVersion(page, 'action-desk', revised);
+  await revisedDesk.waitFor();
+  assert.equal(await revisedDesk.getByTestId('action-item').count(), 0);
+
+  await savedVersion(page, 'saved-draft', version).click();
+  await checkReport(page, true);
+  assert.equal(await page.locator('#body').inputValue(), report.fields.body);
+  await item.getByTestId('action-state').filter({ hasText: /^実施済み$/u }).waitFor();
+  await item.getByText(report.deferred_note, { exact: true }).waitFor();
+  await item.getByText(report.implemented_note, { exact: true }).waitFor();
+  await checkpoint('report-revised');
+}
+
 function field(form, name) {
   return form.locator(`[name="${name}"]`);
 }
@@ -97,7 +204,9 @@ async function exercise(page, { original, other, first, corrected_note }, writes
   const otherItem = await selectAction(page, other);
   await otherItem.getByTestId('outcome-new').waitFor();
   assert.equal(await otherItem.getByTestId('outcome-event').count(), 0);
+  if (first.scope.purpose === 'client_operations') await checkReport(page, false);
   const item = await selectAction(page, original);
+  if (first.scope.purpose === 'client_operations') await checkReport(page, true);
   assert.ok(!new URL(page.url()).hash, '表示 URL に一時リンクが残っています');
   await item.getByTestId('outcome-new').press('Enter');
   const form = item.getByTestId('outcome-form');
@@ -229,7 +338,10 @@ try {
   const unexpected = [];
   const errors = [];
   const page = await open(browser, session, writes, unexpected, errors);
-  await exercise(page, session, writes);
+  if (session.report) await prepareReport(page, session.report);
+  const measurement = await checkpoint('measure');
+  await page.locator('#refresh').click();
+  await exercise(page, measurement, writes);
   assert.deepEqual(unexpected, []);
   assert.deepEqual(errors, []);
   await checkpoint('read-revoked');
