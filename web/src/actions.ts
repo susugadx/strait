@@ -43,12 +43,15 @@ export function actionTime(stamp: string) {
   };
 }
 
+// 端末時計が示せる最初の「期日以降」のミリ秒を、表示と更新予約で共有する。
+export function deadlineTime(stamp: string) {
+  const { second, micros } = actionTime(stamp.toUpperCase());
+  return second + Math.ceil(micros / 1000);
+}
+
 export function reviewTime(history: ActionHistory) {
   const stamp = lastAction(history).review_at;
-  if (stamp === null) return Infinity;
-  const { second, micros } = actionTime(stamp);
-  // 端末時計が示せる最初の「期日以降」のミリ秒を、表示と更新予約で共有する。
-  return second + Math.ceil(micros / 1000);
+  return stamp === null ? Infinity : deadlineTime(stamp);
 }
 
 export function isDue(history: ActionHistory, now: number) {

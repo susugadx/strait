@@ -8,7 +8,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "local"))
 from exploration import add_source, check_revisions, prepare, records, save, saved, scope_args, web_grant
 from exploration_recovery import backup, current_permissions, prepare_recovery, restore
-from lab import empty_cluster
+from lab import empty_cluster, uid
 from sales import DENIED, result
 from browser_steps import expect
 
@@ -52,11 +52,26 @@ def add_observations(lab, scope, record, sample):
     # 初月の調達費用がゼロでも、貸出しの粗利とは別に扱う。
     revised["estimated_cost"].update(value="0", basis="初月の備品は在庫を使い、追加の調達はしない。")
     changed["options"].append(revised)
+    # 同じ案・版・判断種別・期日でも、観測と引用元の版は異なる。
+    judgments = []
+    for index, (day, observed, reason) in enumerate((
+        ("04", "架空の練習室予約は平日に2件あった。", "平日は予約枠を増やして比べる。"),
+        ("07", "架空の練習室予約は休日に0件だった。", "休日は受付方法を変えて比べる。"),
+    )):
+        judgments.append({
+            "result_id": uid(0x761 + index), "option": target["option"],
+            "period": {"start_at": f"2027-01-{day}T09:00:00+09:00",
+                       "end_at": f"2027-01-{day}T17:00:00+09:00", "time_zone": "+09:00"},
+            "decision": "change", "observed": observed, "reason": reason,
+            "decided_at": "2027-01-09T10:00:00+09:00", "reevaluate_at": "2027-03-10T10:00:00+09:00",
+            "source_versions": [sources[index]["evidence"]["source"]],
+        })
+    changed["results"].extend(judgments)
     update = save(changed, 0x721)
     assert lab.post("work", update) == saved(update, 3)
     assert read_at(lab, scope, 3) == changed
     return {"option": target["option"], "source": before, "region": sources[0]["region"],
-            "revised": revised["proposal"],
+            "revised": revised["proposal"], "judgments": judgments,
             "previous": first["complaints"]["detail"], "latest": corrected["complaints"]["detail"]}
 
 
@@ -169,25 +184,43 @@ def exercise(lab):
             assert revised == {**latest, "options": [*latest["options"], estimate]}
             expect(browser, "rechecked")
             reviewed = read_at(lab, scope, 5)
-            previous, added = reviewed["results"]
+            added = reviewed["results"][-1]
+            assert revised["results"] == [decision, *history["judgments"]]
             assert reviewed == {**revised, "results": [*revised["results"], added]}
-            assert previous == decision and added["result_id"] != decision["result_id"]
+            assert added["result_id"] != decision["result_id"]
             assert added["option"] == option["option"] and added["decision"] == "change"
             assert added["observed"] == "当初の返却方法では希望が1件だった。"
             assert added["reason"] == "受け渡しの方法を変えて次回試す。"
             assert added["decided_at"] == "2027-01-15T10:00:00+09:00"
             assert added["reevaluate_at"] == "2027-02-01T09:00:00+09:00"
-            # 画面が次の合図を待っている間に、同一の復元点と三つの許可状態を別々に取得する。
+            # 競合試験の前に復元用の第5版を固定する。
             archive = backup(lab)
             receipts = receipt_history(lab)
             states = [("write", current_permissions(lab))]
+            expect(browser, "backup-ready")
+            expect(browser, "tab-conflict")
+            first_saved = read_at(lab, scope, 6)
+            morning = first_saved["results"][-1]
+            assert first_saved == {**reviewed, "results": [*reviewed["results"], morning]}
+            assert morning["option"] == option["option"] and morning["decision"] == "continue"
+            assert morning["observed"] == "午前の受け渡しを希望した人が3名いた。"
+            expect(browser, "conflict-checked")
+
+            expect(browser, "tabs-rechecked")
+            both_saved = read_at(lab, scope, 7)
+            evening = both_saved["results"][-1]
+            assert both_saved == {**first_saved, "results": [*first_saved["results"], evening]}
+            assert evening["option"] == option["option"] and evening["decision"] == "change"
+            assert evening["observed"] == "夕方の受け渡しを希望した人が1名いた。"
+            assert receipt_history(lab) == receipts
+
             assert lab.sql("UPDATE strait_lab.exploration_grants SET may_save=false WHERE revision=1 RETURNING 1") == "1"
             states.append(("read", current_permissions(lab)))
             assert lab.sql("UPDATE strait_lab.exploration_grants SET may_read=false WHERE revision=1 RETURNING 1") == "1"
             states.append(("denied", current_permissions(lab)))
             expect(browser, "revoked")
             assert browser.wait(timeout=20) == 0
-            check_revisions(lab, 1, 2, 3, 4, 5)
+            check_revisions(lab, *range(1, 8))
             for table in ("strait.companies", "strait.business_sites", "strait_jobs.outbox"):
                 assert lab.sql(f"SELECT count(*) FROM {table}") == "0", table
         finally:
@@ -197,8 +230,10 @@ def exercise(lab):
     print("PASS: 未登録から同名二案を作成。保存応答の消失と再送で1版・1受付、再開後に見送り理由と再評価日を記録")
     print("PASS: 保存だけの撤回後も両案と旧版を閲覧。許可を戻すと元の受付を確認でき、保存版と受付の増加は0件")
     print("PASS: 費用ゼロ、見込みの赤字、工数と未試算を同時表示。見直し欄から当時の案と見送り理由を再読")
+    print("PASS: 同じ案・版・期日の2判断を375 pxで区別。先頭・末尾に移動し観測、理由、別々の出典版を照合")
     print("PASS: 試算の入力不備は送らず、再送後も1版だけ追加。別案・過去の出典と判断を維持")
     print("PASS: 同名案と最新版に判断を移さず、比較中の旧版に再評価を追記。再送でも5版5受付、判断は元の1件と追加1件")
+    print("PASS: 同じ案の同じ版を開いた2タブで、古い画面の追記は競合し6版6受付を維持。再読後に追記し先の要求を再送して7版7受付")
     print("PASS: 375 px で当時と訂正後の観測を選択。旧出典の閲覧撤回で表示を終了し、外部依頼は0件")
     details = {"question": planned["question"], "history": history, "room": history["option"]["option_id"],
                "rental": option["option"]["option_id"]}
