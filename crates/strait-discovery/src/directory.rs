@@ -7,7 +7,7 @@ use strait_policy::{Grant, Operation, Purpose, Session, WorkScope, authorize};
 
 use crate::{
     AttemptBudget, Discovery, DiscoveryError, Establishment, LinkObservation, MonitorBlocked,
-    MonitorRequest, RegionMatch, Registration, SiteIdentity, SitePermission,
+    MonitorRequest, RegionMatch, Registration, Retrieval, SiteIdentity, SitePermission,
     monitoring::{self, RecheckBlocked, RecheckObservation, RecheckResult},
     sales::candidates_from_discovery,
 };
@@ -128,12 +128,98 @@ pub struct DirectoryPermission<'a> {
     pub permission: SitePermission,
 }
 
+/// 明示的に選んだ1組。許可・残枠・公式判定は保持しない。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MonitoringSelection {
+    scope: WorkScope,
+    request: MonitorRequest,
+    registration_source: SourceRef,
+    url: Text,
+}
+
+impl MonitoringSelection {
+    // 選択時の対象と現在の名簿を、同じ取得許可に照合する。
+    // 店舗・サイト・方法は固定した request で既存の判定に渡す。
+    fn selected_permission<'a>(
+        &self,
+        permission: Option<DirectoryPermission<'a>>,
+    ) -> Option<DirectoryPermission<'a>> {
+        permission.filter(|grant| {
+            grant.permission.scope == self.scope
+                && grant.registration_source == self.registration_source
+                && grant.url == &self.url
+        })
+    }
+
+    /// 再取得には現在の許可と残枠が必要。
+    pub fn check_monitoring(
+        &self,
+        directory: &DirectoryDiscovery<'_>,
+        session: Session,
+        current_read: Option<Grant>,
+        current_research: Option<Grant>,
+        permission: Option<DirectoryPermission<'_>>,
+        budget: Option<AttemptBudget>,
+    ) -> Result<(), MonitorBlocked> {
+        directory.check_monitoring(
+            session,
+            current_read,
+            current_research,
+            self.request,
+            self.selected_permission(permission),
+            budget,
+        )
+    }
+
+    /// 保存済みの比較では残枠を問わず、記録がない場合も選択を照合する。
+    pub fn recheck_saved<'a>(
+        &self,
+        directory: &DirectoryDiscovery<'_>,
+        session: Session,
+        current_read: Option<Grant>,
+        current_research: Option<Grant>,
+        permission: Option<DirectoryPermission<'_>>,
+        versions: [CaptureVersion<'a>; 2],
+    ) -> Result<RecheckResult<'a>, RecheckBlocked> {
+        directory.recheck_saved(
+            session,
+            current_read,
+            current_research,
+            self.request,
+            self.selected_permission(permission),
+            versions,
+        )
+    }
+}
+
 /// 取得側が観測と一緒に記録した URL と本文。
 #[derive(Clone, Copy, Debug)]
 pub struct Capture<'a> {
     pub record: &'a DirectoryObservation,
     pub url: &'a Text,
     pub body: Option<&'a Text>,
+}
+
+/// 信頼する取得側が保持する、照合済みの観測と取得本文。
+/// URL は観測の出典に保持する。現在の許可はこの値に含めない。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedCapture {
+    record: DirectoryObservation,
+    body: Option<Text>,
+}
+
+impl SavedCapture {
+    /// 再読時に利用可能な観測を名簿に渡すための参照。
+    pub fn observation(&self) -> &DirectoryObservation {
+        &self.record
+    }
+}
+
+/// 読みたい取得資料の版と、呼び出し元がその版について読み出した観測。
+#[derive(Debug, Clone, Copy)]
+pub struct CaptureVersion<'a> {
+    pub source: SourceRef,
+    pub saved: Option<&'a SavedCapture>,
 }
 
 impl DirectoryDiscovery<'_> {
@@ -173,6 +259,33 @@ impl DirectoryDiscovery<'_> {
         )
     }
 
+    /// 現在の取得判定を通った1組を重点監視の対象にする。枠の確保や消費はしない。
+    pub fn select_monitoring(
+        &self,
+        session: Session,
+        current_read: Option<Grant>,
+        current_research: Option<Grant>,
+        request: MonitorRequest,
+        permission: Option<DirectoryPermission<'_>>,
+        budget: Option<AttemptBudget>,
+    ) -> Result<MonitoringSelection, MonitorBlocked> {
+        self.check_monitoring(
+            session,
+            current_read,
+            current_research,
+            request,
+            permission,
+            budget,
+        )?;
+        let grant = permission.ok_or(MonitorBlocked::NoMatchingPermission)?;
+        Ok(MonitoringSelection {
+            scope: grant.permission.scope,
+            request,
+            registration_source: grant.registration_source,
+            url: grant.url.clone(),
+        })
+    }
+
     /// 現在の名簿に採用した観測だけで前回と今回の本文を比べる。
     pub fn recheck<'a>(
         &self,
@@ -181,7 +294,89 @@ impl DirectoryDiscovery<'_> {
         current_research: Option<Grant>,
         monitor: MonitorRequest,
         permission: Option<DirectoryPermission<'_>>,
-        [previous, current]: [Option<Capture<'a>>; 2],
+        captures: [Option<Capture<'a>>; 2],
+    ) -> Result<RecheckResult<'a>, RecheckBlocked> {
+        self.recheck_captures(
+            session,
+            current_read,
+            current_research,
+            monitor,
+            permission,
+            || Ok(captures),
+        )
+    }
+
+    /// 取得側が保持できる値を、選択済みの名簿・観測・現在の許可から作る。
+    pub fn save_capture(
+        &self,
+        session: Session,
+        current_read: Option<Grant>,
+        current_research: Option<Grant>,
+        monitor: MonitorRequest,
+        permission: Option<DirectoryPermission<'_>>,
+        capture: Capture<'_>,
+    ) -> Result<SavedCapture, RecheckBlocked> {
+        self.recheck(
+            session,
+            current_read,
+            current_research,
+            monitor,
+            permission,
+            [None, Some(capture)],
+        )?;
+        Ok(SavedCapture {
+            record: capture.record.clone(),
+            body: capture
+                .body
+                .filter(|_| capture.record.observation.retrieval == Retrieval::Retrieved)
+                .cloned(),
+        })
+    }
+
+    /// 選択した2版を、現在の許可と名簿に照合してから再読する。
+    pub fn recheck_saved<'a>(
+        &self,
+        session: Session,
+        current_read: Option<Grant>,
+        current_research: Option<Grant>,
+        monitor: MonitorRequest,
+        permission: Option<DirectoryPermission<'_>>,
+        [previous, current]: [CaptureVersion<'a>; 2],
+    ) -> Result<RecheckResult<'a>, RecheckBlocked> {
+        let capture = |version: CaptureVersion<'a>| {
+            version
+                .saved
+                .map(|saved| {
+                    let evidence = &saved.record.observation.evidence;
+                    if evidence.source != version.source {
+                        return Err(RecheckBlocked::ObservationOutsideTarget);
+                    }
+                    Ok(Capture {
+                        record: &saved.record,
+                        url: &evidence.locator,
+                        body: saved.body.as_ref(),
+                    })
+                })
+                .transpose()
+        };
+        self.recheck_captures(
+            session,
+            current_read,
+            current_research,
+            monitor,
+            permission,
+            || Ok([capture(previous)?, capture(current)?]),
+        )
+    }
+
+    fn recheck_captures<'a>(
+        &self,
+        session: Session,
+        current_read: Option<Grant>,
+        current_research: Option<Grant>,
+        monitor: MonitorRequest,
+        permission: Option<DirectoryPermission<'_>>,
+        captures: impl FnOnce() -> Result<[Option<Capture<'a>>; 2], RecheckBlocked>,
     ) -> Result<RecheckResult<'a>, RecheckBlocked> {
         let bind = |capture: Capture<'a>| {
             let link = &capture.record.observation;
@@ -214,6 +409,7 @@ impl DirectoryDiscovery<'_> {
             monitor,
             self.matching_permission(permission),
             || {
+                let [previous, current] = captures()?;
                 Ok([
                     previous.map(bind).transpose()?,
                     current.map(bind).transpose()?,

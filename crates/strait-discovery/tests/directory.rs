@@ -9,10 +9,11 @@ use strait_discovery::{
     FetchFailure, LinkEvidence, LinkObservation, MonitorBlocked, MonitorRequest, MonitorTarget,
     RegionMatch, Registration, Retrieval, SiteIdentity, SitePermission,
     directory::{
-        Capture, Company, DirectoryCandidate, DirectoryDiscovery, DirectoryObservation,
-        DirectoryPermission, DirectoryRegistration, Site, compare, discover,
+        Capture, CaptureVersion, Company, DirectoryCandidate, DirectoryDiscovery,
+        DirectoryObservation, DirectoryPermission, DirectoryRegistration, SavedCapture, Site,
+        compare, discover,
     },
-    monitoring::{BodyChange, RecheckBlocked},
+    monitoring::{BodyChange, Incomparable, ObservationIssue, RecheckBlocked},
     sales,
 };
 use strait_policy::{Entry, Grant, Operation, Purpose, Session, WorkScope};
@@ -161,6 +162,13 @@ fn http_permission(
     }
 }
 
+fn budget(remaining: u32) -> Option<AttemptBudget> {
+    Some(AttemptBudget {
+        remaining,
+        required: NonZeroU32::new(1).unwrap(),
+    })
+}
+
 fn check(
     discovery: &DirectoryDiscovery<'_>,
     read_grant: Option<Grant>,
@@ -174,10 +182,7 @@ fn check(
         research_grant,
         request,
         Some(permission),
-        Some(AttemptBudget {
-            remaining: 1,
-            required: NonZeroU32::new(1).unwrap(),
-        }),
+        budget(1),
     )
 }
 
@@ -185,6 +190,56 @@ fn research() -> Grant {
     Grant {
         operation: Operation::RequestResearch,
         ..read()
+    }
+}
+
+fn keep_capture(
+    row: &DirectoryRegistration,
+    page: &Site,
+    record: &DirectoryObservation,
+    body: Option<&Text>,
+) -> SavedCapture {
+    let scope = row.registration.scope;
+    let read = Grant { scope, ..read() };
+    let research = Grant {
+        scope,
+        ..research()
+    };
+    let mut permission = http_permission(
+        row.registration.candidate_id,
+        page,
+        record.registration_source,
+    );
+    permission.permission.scope = scope;
+    permission.permission.request.method = record.observation.method;
+    discover(
+        session(),
+        scope,
+        Some(read),
+        &target(),
+        std::slice::from_ref(row),
+        std::slice::from_ref(record),
+    )
+    .unwrap()
+    .save_capture(
+        session(),
+        Some(read),
+        Some(research),
+        permission.permission.request,
+        Some(permission),
+        Capture {
+            record,
+            url: &page.url,
+            body,
+        },
+    )
+    .unwrap()
+}
+
+fn saved_version(saved: &SavedCapture) -> CaptureVersion<'_> {
+    CaptureVersion {
+        source: saved.observation().observation.evidence.source,
+        saved: Some(saved),
     }
 }
 
@@ -413,10 +468,7 @@ fn recheck_binds_both_bodies_to_the_selected_registration_and_url() {
             Some(research()),
             request,
             Some(permission),
-            Some(AttemptBudget {
-                remaining: 0,
-                required: NonZeroU32::new(1).unwrap()
-            })
+            budget(0)
         ),
         Err(MonitorBlocked::OverBudget)
     );
@@ -472,6 +524,480 @@ fn recheck_binds_both_bodies_to_the_selected_registration_and_url() {
         assert_eq!(
             compare(None, mismatch, b),
             Err(RecheckBlocked::Monitoring(MonitorBlocked::Denied))
+        );
+    }
+}
+
+#[test]
+fn reopens_exact_saved_versions_with_their_evidence_and_observation_state() {
+    let page = site(30, "https://shops.example/store");
+    let mut registered = row(10);
+    registered.sites = vec![page.clone()];
+
+    let [before, after, failed, pending, conflicting] = {
+        let save = |revision, retrieval, body: Option<&str>| {
+            let mut record = observe(
+                &registered,
+                &page,
+                150,
+                LinkEvidence::RegisteredOfficialLink,
+                retrieval,
+            );
+            record.observation.evidence = Evidence {
+                locator: page.url.clone(),
+                ..evidence(150, revision)
+            };
+            keep_capture(&registered, &page, &record, body.map(text).as_ref())
+        };
+        [
+            save(2, Retrieval::Retrieved, Some("案内の受付時間は9時")),
+            save(3, Retrieval::Retrieved, Some("案内の受付時間は10時")),
+            save(4, Retrieval::Failed(FetchFailure::RateLimited), None),
+            save(5, Retrieval::NotAttempted, None),
+            save(2, Retrieval::Retrieved, Some("案内の受付時間は11時")),
+        ]
+    };
+    let observations =
+        [&pending, &failed, &after, &before, &before].map(|saved| saved.observation().clone());
+    let reopened = discover(
+        session(),
+        scope(),
+        Some(read()),
+        &target(),
+        std::slice::from_ref(&registered),
+        &observations,
+    )
+    .unwrap();
+    let permission = http_permission(id(10), &page, registered.registration.evidence.source);
+    let selection = reopened
+        .select_monitoring(
+            session(),
+            Some(read()),
+            Some(research()),
+            permission.permission.request,
+            Some(permission),
+            budget(1),
+        )
+        .unwrap();
+    let compare = |versions| {
+        let direct = reopened.recheck_saved(
+            session(),
+            Some(read()),
+            Some(research()),
+            permission.permission.request,
+            Some(permission),
+            versions,
+        );
+        assert_eq!(
+            selection.recheck_saved(
+                &reopened,
+                session(),
+                Some(read()),
+                Some(research()),
+                Some(permission),
+                versions
+            ),
+            direct
+        );
+        direct
+    };
+
+    let pair = [saved_version(&before), saved_version(&after)];
+    let changed = compare(pair).unwrap();
+    assert_eq!(changed.target, permission.permission.request.target);
+    assert_eq!(changed.change, BodyChange::Changed);
+    assert_eq!(
+        changed.previous_evidence,
+        Some(&before.observation().observation.evidence)
+    );
+    assert_eq!(
+        changed.current_evidence,
+        Some(&after.observation().observation.evidence)
+    );
+    assert_eq!(compare(pair), Ok(changed));
+    for (end, expected) in [
+        (&before, BodyChange::Unchanged),
+        (
+            &conflicting,
+            BodyChange::Incomparable(Incomparable::ConflictingVersion),
+        ),
+    ] {
+        assert_eq!(
+            compare([saved_version(&before), saved_version(end)])
+                .unwrap()
+                .change,
+            expected
+        );
+    }
+    for (end, issue) in [
+        (
+            saved_version(&failed),
+            ObservationIssue::Failed(FetchFailure::RateLimited),
+        ),
+        (saved_version(&pending), ObservationIssue::NotAttempted),
+        (
+            CaptureVersion {
+                source: evidence(150, 6).source,
+                saved: None,
+            },
+            ObservationIssue::Missing,
+        ),
+    ] {
+        let result = compare([saved_version(&before), end]).unwrap();
+        assert_eq!(
+            result.change,
+            BodyChange::Incomparable(Incomparable::Observation {
+                previous: None,
+                current: Some(issue)
+            })
+        );
+        assert_eq!(
+            result.current_evidence,
+            end.saved
+                .map(|saved| &saved.observation().observation.evidence)
+        );
+    }
+
+    let wrong_version = CaptureVersion {
+        source: evidence(150, 6).source,
+        saved: Some(&after),
+    };
+    assert_eq!(
+        compare([saved_version(&before), wrong_version]),
+        Err(RecheckBlocked::ObservationOutsideTarget)
+    );
+}
+
+fn official_directory(row: &DirectoryRegistration) -> DirectoryDiscovery<'_> {
+    let scope = row.registration.scope;
+    let link = observe(
+        row,
+        &row.sites[0],
+        150,
+        LinkEvidence::RegisteredOfficialLink,
+        Retrieval::NotAttempted,
+    );
+    discover(
+        session(),
+        scope,
+        Some(Grant { scope, ..read() }),
+        &target(),
+        std::slice::from_ref(row),
+        &[link],
+    )
+    .unwrap()
+}
+
+#[test]
+fn selection_requires_current_permission_and_only_fetching_needs_new_budget() {
+    let mut store = row(10);
+    store.sites = vec![site(30, "https://shops.example/store")];
+    let directory = official_directory(&store);
+    let permission = http_permission(id(10), &store.sites[0], store.registration.evidence.source);
+    let select = |budget| {
+        directory.select_monitoring(
+            session(),
+            Some(read()),
+            Some(research()),
+            permission.permission.request,
+            Some(permission),
+            budget,
+        )
+    };
+    assert_eq!(select(budget(0)), Err(MonitorBlocked::OverBudget));
+    let selected = select(budget(1)).unwrap();
+    let reopened = official_directory(&store);
+    let missing = CaptureVersion {
+        source: evidence(150, 2).source,
+        saved: None,
+    };
+    let mut revoked = permission;
+    revoked.permission.right = CollectionRight::Revoked;
+    for (view, research, grant, expected) in [
+        (None, Some(research()), permission, MonitorBlocked::Denied),
+        (Some(read()), None, permission, MonitorBlocked::Denied),
+        (
+            Some(read()),
+            Some(research()),
+            revoked,
+            MonitorBlocked::CollectionRight(CollectionRight::Revoked),
+        ),
+    ] {
+        assert_eq!(
+            selected.check_monitoring(&reopened, session(), view, research, Some(grant), budget(1)),
+            Err(expected)
+        );
+        assert_eq!(
+            selected.recheck_saved(
+                &reopened,
+                session(),
+                view,
+                research,
+                Some(grant),
+                [missing; 2]
+            ),
+            Err(RecheckBlocked::Monitoring(expected))
+        );
+    }
+    for (available, expected) in [
+        (None, Err(MonitorBlocked::UnknownBudget)),
+        (budget(0), Err(MonitorBlocked::OverBudget)),
+        (budget(1), Ok(())),
+    ] {
+        assert_eq!(
+            selected.check_monitoring(
+                &reopened,
+                session(),
+                Some(read()),
+                Some(research()),
+                Some(permission),
+                available
+            ),
+            expected
+        );
+    }
+}
+
+#[test]
+fn selection_cannot_follow_a_new_permission_even_without_saved_observations() {
+    let mut store = row(10);
+    store.sites = vec![site(30, "https://shops.example/store")];
+    let permission = http_permission(id(10), &store.sites[0], store.registration.evidence.source);
+    let selected = official_directory(&store)
+        .select_monitoring(
+            session(),
+            Some(read()),
+            Some(research()),
+            permission.permission.request,
+            Some(permission),
+            budget(1),
+        )
+        .unwrap();
+    let mut other_work = store.clone();
+    other_work.registration.scope.work_id = NonZeroU128::new(90).unwrap();
+    let mut other_source = store.clone();
+    other_source.registration.evidence.source = evidence(111, 1).source;
+    let mut corrected = store.clone();
+    corrected.registration.evidence.source = evidence(110, 2).source;
+    let mut moved = store.clone();
+    moved.sites[0].url = text("https://shops.example/after");
+    let mut other_store = store.clone();
+    other_store.registration.candidate_id = id(11);
+    let mut other_site = store.clone();
+    other_site.sites[0].site_id = id(31);
+    let missing = CaptureVersion {
+        source: evidence(150, 2).source,
+        saved: None,
+    };
+    let mismatch = MonitorBlocked::NoMatchingPermission;
+    let absent = MonitorBlocked::NoOfficialSite;
+    for (row, method, blocked) in [
+        (&other_work, CollectionMethod::Http, mismatch),
+        (&other_source, CollectionMethod::Http, mismatch),
+        (&corrected, CollectionMethod::Http, mismatch),
+        (&moved, CollectionMethod::Http, mismatch),
+        (&other_store, CollectionMethod::Http, absent),
+        (&other_site, CollectionMethod::Http, absent),
+        (&store, CollectionMethod::Render, mismatch),
+    ] {
+        let current = official_directory(row);
+        let scope = row.registration.scope;
+        let view = Some(Grant { scope, ..read() });
+        let research = Some(Grant {
+            scope,
+            ..research()
+        });
+        let mut grant = http_permission(
+            row.registration.candidate_id,
+            &row.sites[0],
+            row.registration.evidence.source,
+        );
+        grant.permission.scope = scope;
+        grant.permission.request.method = method;
+        let fresh = current
+            .select_monitoring(
+                session(),
+                view,
+                research,
+                grant.permission.request,
+                Some(grant),
+                budget(1),
+            )
+            .unwrap();
+        assert_eq!(
+            selected.check_monitoring(&current, session(), view, research, Some(grant), budget(1)),
+            Err(blocked)
+        );
+        assert_eq!(
+            selected.recheck_saved(
+                &current,
+                session(),
+                view,
+                research,
+                Some(grant),
+                [missing; 2]
+            ),
+            Err(RecheckBlocked::Monitoring(blocked))
+        );
+        let result = fresh
+            .recheck_saved(
+                &current,
+                session(),
+                view,
+                research,
+                Some(grant),
+                [missing; 2],
+            )
+            .unwrap();
+        assert_eq!(result.target, grant.permission.request.target);
+        assert_eq!(
+            result.change,
+            BodyChange::Incomparable(Incomparable::Observation {
+                previous: Some(ObservationIssue::Missing),
+                current: Some(ObservationIssue::Missing),
+            })
+        );
+    }
+}
+
+#[test]
+fn saved_captures_do_not_override_current_permission_or_the_selected_target() {
+    let page = site(30, "https://shops.example/after");
+    let mut head = row(10);
+    head.registration.establishment = Establishment::HeadOffice;
+    head.sites = vec![page.clone()];
+    let old_site = site(30, "https://shops.example/before");
+    let mut old = head.clone();
+    old.sites = vec![old_site.clone()];
+    head.registration.evidence = evidence(110, 2);
+
+    let mut branch = row(11);
+    branch.registration.establishment = Establishment::Branch {
+        head_office_id: id(10),
+    };
+    branch.sites = vec![page.clone()];
+    let mut other_work = head.clone();
+    other_work.registration.scope.work_id = NonZeroU128::new(90).unwrap();
+    let body = text("架空店舗の案内");
+    let record = |row: &DirectoryRegistration, site, source_id| {
+        let mut record = observe(
+            row,
+            site,
+            source_id,
+            LinkEvidence::RegisteredOfficialLink,
+            Retrieval::Retrieved,
+        );
+        record.observation.evidence.acquired_at = evidence(source_id, 3).acquired_at;
+        record
+    };
+    let valid = record(&head, &page, 150);
+    let branch_record = record(&branch, &page, 150);
+    let mut rendered = record(&head, &page, 151);
+    rendered.observation.method = CollectionMethod::Render;
+    let wrong_target = [
+        keep_capture(
+            &other_work,
+            &page,
+            &record(&other_work, &page, 150),
+            Some(&body),
+        ),
+        keep_capture(&branch, &page, &branch_record, Some(&body)),
+        keep_capture(&head, &page, &rendered, Some(&body)),
+        keep_capture(&old, &old_site, &record(&old, &old_site, 150), Some(&body)),
+    ];
+    let saved = keep_capture(&head, &page, &valid, Some(&body));
+    let permission = http_permission(id(10), &page, head.registration.evidence.source);
+    let request = permission.permission.request;
+    let rows = [head, branch];
+    let observations = [valid, branch_record, rendered];
+    let reopened = discover(
+        session(),
+        scope(),
+        Some(read()),
+        &target(),
+        &rows,
+        &observations,
+    )
+    .unwrap();
+    let same_version = saved_version(&saved);
+    assert_eq!(
+        reopened
+            .recheck_saved(
+                session(),
+                Some(read()),
+                Some(research()),
+                request,
+                Some(permission),
+                [same_version; 2]
+            )
+            .unwrap()
+            .change,
+        BodyChange::Unchanged
+    );
+    for wrong in &wrong_target {
+        assert_eq!(
+            reopened.recheck_saved(
+                session(),
+                Some(read()),
+                Some(research()),
+                request,
+                Some(permission),
+                [same_version, saved_version(wrong)]
+            ),
+            Err(RecheckBlocked::ObservationOutsideTarget)
+        );
+    }
+
+    let capture = Capture {
+        record: &observations[0],
+        url: &page.url,
+        body: Some(&body),
+    };
+    let mut revoked = permission;
+    revoked.permission.right = CollectionRight::Revoked;
+    let stale = http_permission(id(10), &old_site, old.registration.evidence.source);
+    for (read_grant, research_grant, site_permission, reason) in [
+        (None, Some(research()), permission, MonitorBlocked::Denied),
+        (Some(read()), None, permission, MonitorBlocked::Denied),
+        (
+            Some(read()),
+            Some(research()),
+            revoked,
+            MonitorBlocked::CollectionRight(CollectionRight::Revoked),
+        ),
+        (
+            Some(read()),
+            Some(research()),
+            stale,
+            MonitorBlocked::NoMatchingPermission,
+        ),
+    ] {
+        let blocked = RecheckBlocked::Monitoring(reason);
+        assert_eq!(
+            reopened.save_capture(
+                session(),
+                read_grant,
+                research_grant,
+                request,
+                Some(site_permission),
+                capture
+            ),
+            Err(blocked)
+        );
+        let wrong_version = CaptureVersion {
+            source: evidence(150, 2).source,
+            saved: Some(&saved),
+        };
+        assert_eq!(
+            reopened.recheck_saved(
+                session(),
+                read_grant,
+                research_grant,
+                request,
+                Some(site_permission),
+                [same_version, wrong_version]
+            ),
+            Err(blocked)
         );
     }
 }
