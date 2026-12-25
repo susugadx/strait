@@ -1,14 +1,15 @@
 """HTTP で記録した観測を期間目標と照合し、専用 MCP から保存版を再確認する。"""
 
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 import sys
 from unittest import TestCase
 
+from actions import check_event as check_action, receipt as action_receipt
 from folio import configure
 from lab import laboratory, uid
-from outcomes import McpClient, allow_outcomes, check_event_fields, observation, read_both, receipt, save_implementation
+from outcomes import McpClient, allow_outcomes, check_event_fields, observation, receipt, save_implementation
 from sales import DENIED, result
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "analysis"))
@@ -17,14 +18,22 @@ from strait_analysis.file_effects import issue_file_plan
 from strait_analysis.file_forecast import EvaluationPermission
 from strait_analysis.file_metrics import FileReport, parse_file_report
 from strait_analysis.observations import Evidence, Period, Scope
-from strait_analysis.outcome_review import Target, compare
+from strait_analysis.outcome_review import (
+    Target, TargetKey, compare, compare_history, compare_revisions, compare_saved_target_revisions,
+    compare_saved_targets, issue_target, restore_target,
+)
 from strait_analysis.recorded_effects import FileImplementation, review_recorded_file
 
 
 EVIDENCE_FIELDS = ("source_id", "source_revision", "measurement_run_id", "observed_at")
 
 
-def record_and_compare(lab, read, target, request, revision, status):
+def plan_for(key, request, work, *, goal=1):
+    target = Target(**asdict(key), metric=request["metric"], **request["period"], goal=goal)
+    return issue_target(target, work)
+
+
+def record_and_compare(lab, read, key, saved, request, revision, status):
     assert lab.post("outcome", request) == receipt(request, revision)
     work = result(lab.post("work", read))
     event, = (
@@ -32,8 +41,9 @@ def record_and_compare(lab, read, target, request, revision, status):
         if (row["outcome_id"], row["revision"]) == (request["outcome_id"], revision)
     )
     check_event_fields(event, request, revision)
+    target = restore_target(saved, key, work)
     decision = compare(target, work)
-    assert decision.target == target
+    assert decision.target == target and target.goal == 1
     assert (decision.revision, decision.status, decision.value, decision.finality) == (
         revision, status, request["value"], request["finality"],
     )
@@ -137,42 +147,218 @@ def workflow(lab, purpose):
         first = observation(scope, implementation)
         performed = work["actions"][1]
         # 施策を実施した原稿の初版と、観測前の目標を固定する。
-        target = Target(
+        selection = TargetKey(
             **scope, artifact_id=performed["artifact_id"], revision=1,
             implementation_id=implementation, outcome_id=first["outcome_id"],
-            metric=first["metric"], **first["period"], goal=1,
         )
+        saved = plan_for(selection, first, work)
+        other_metric = "receptions" if first["metric"] == "visits" else "visits"
+        second_metric = {
+            **first, "request_id": uid(750), "outcome_id": uid(754), "metric": other_metric,
+            "observation_status": "observed", "finality": "provisional", "value": 3,
+            "note": "架空の別指標の暫定3件。",
+        }
+        second_selection = replace(selection, outcome_id=second_metric["outcome_id"])
+        second_saved = plan_for(second_selection, second_metric, work, goal=3)
+        plans = {first["metric"]: (saved, selection), other_metric: (second_saved, second_selection)}
+        saved_visits, expected_visits = plans["visits"]
+        saved_receptions, expected_receptions = plans["receptions"]
+        saved_targets = {
+            "saved_visits": saved_visits, "expected_visits": expected_visits,
+            "saved_receptions": saved_receptions, "expected_receptions": expected_receptions,
+        }
+
+        def compare_both(snapshot):
+            return compare_saved_targets(snapshot, **saved_targets)
+
+        def compare_both_revisions(snapshot, first_revision, second_revision):
+            revisions = {first["metric"]: first_revision, other_metric: second_revision}
+            return compare_saved_target_revisions(
+                snapshot, **saved_targets, visits_revision=revisions["visits"], receptions_revision=revisions["receptions"],
+            )
+
+        target = restore_target(saved, selection, work)
         check_file = file_reviews(scope, performed, lambda: lab.post("work", read))
         check_file(lambda: lab.post("work", read))
         waiting = compare(target, work)
         assert waiting.target == target and waiting.status == "waiting"
         assert all(getattr(waiting, key) is None for key in ("revision", "value", "finality", *EVIDENCE_FIELDS))
+        waiting_history = compare_history(target, work)
+        assert waiting_history.latest == waiting and waiting_history.revisions == ()
+        waiting_pair = compare_both(work)
+        assert (waiting_pair.visits.latest.status, waiting_pair.receptions.latest.status) == ("waiting", "waiting")
+        with TestCase().assertRaisesRegex(ValueError, "observation revision not found"):
+            compare_revisions(target, work, revision=1)
 
         allow_outcomes(lab, purpose)
-        missing = record_and_compare(lab, read, target, first, 1, "missing")
-        second = {**first, "request_id": uid(742), "expected_revision": 1, "observation_status": "observed",
-                  "finality": "provisional", "value": 0, "note": "架空の集計では暫定0件。"}
-        provisional = record_and_compare(lab, read, target, second, 2, "below_goal")
-        third = {**second, "request_id": uid(743), "expected_revision": 2,
+        failed = {**first, "request_id": uid(742), "expected_revision": 1, "observation_status": "failed",
+                  "note": "架空の集計を取得できなかった。"}
+        missing = {**first, "request_id": uid(743), "expected_revision": 2, "observation_status": "missing",
+                   "note": "架空の集計の対象期間が欠けていた。"}
+        provisional = {**first, "request_id": uid(744), "expected_revision": 3, "observation_status": "observed",
+                       "finality": "provisional", "value": 0, "note": "架空の集計では暫定0件。"}
+        final = {**provisional, "request_id": uid(745), "expected_revision": 4,
                  "finality": "final", "value": 2, "note": "架空の集計で2件と確定した。"}
-        final = record_and_compare(lab, read, target, third, 3, "achieved")
+        requests = [first, failed, missing, provisional, final]
+        statuses = ("missing", "missing", "missing", "below_goal", "achieved")
+        reviews = [
+            record_and_compare(lab, read, selection, saved, request, revision, status)
+            for revision, (request, status) in enumerate(zip(requests, statuses, strict=True), start=1)
+        ]
 
         # 同じ施策・指標・期間でも、後から記録した別の観測を混ぜない。
-        separate = {**third, "request_id": uid(744), "outcome_id": uid(752), "expected_revision": 0,
+        separate = {**final, "request_id": uid(746), "outcome_id": uid(752), "expected_revision": 0,
                     "value": 0, "note": "架空の別の観測では確定0件。"}
-        other = record_and_compare(lab, read, replace(target, outcome_id=separate["outcome_id"]),
-                                   separate, 1, "below_goal")
-        assert other.source_id != final.source_id
+        separate_key = replace(selection, outcome_id=separate["outcome_id"])
+        before = result(lab.post("work", read))
+        with TestCase().assertRaises(ValueError):
+            issue_target(replace(target, goal=2), before)
+        separate_plan = plan_for(separate_key, separate, before)
+        other = record_and_compare(lab, read, separate_key, separate_plan, separate, 1, "below_goal")
+        assert other.source_id != reviews[-1].source_id
+
+        next_action = {
+            "operation": "record_action", "scope": scope, "request_id": uid(747), "action_id": uid(731),
+            "artifact_id": performed["artifact_id"], "revision": 2, "disposition": "accepted",
+            "note": "改訂版でも架空の施策を手動で実施した。",
+            "performed_at": performed["performed_at"], "review_at": performed["review_at"],
+        }
+        assert result(lab.post("action", next_action)) == action_receipt(next_action)
+        revised = result(lab.post("work", read))
+        second_action = revised["actions"][-1]
+        check_action(second_action, next_action)
+        separate_implementation = {
+            **separate, "request_id": uid(748), "outcome_id": uid(753),
+            "implementation_id": second_action["implementation_id"], "value": 99,
+            "note": "改訂版の架空の観測では確定99件。",
+        }
+        revised_key = replace(selection, revision=2, implementation_id=second_action["implementation_id"],
+                              outcome_id=separate_implementation["outcome_id"])
+        revised_plan = plan_for(revised_key, separate_implementation, revised)
+        other_revision = record_and_compare(
+            lab, read, revised_key, revised_plan, separate_implementation, 1, "achieved",
+        )
+
+        correction = {**final, "request_id": uid(749), "expected_revision": 5, "value": 0,
+                      "note": "架空の確定件数を0件に訂正した。"}
+        requests.append(correction)
+        reviews.append(record_and_compare(lab, read, selection, saved, correction, 6, "below_goal"))
 
     with lab.http(), McpClient([lab.path / "strait-mcp"], env=lab.mcp_env) as client:
         client.initialize()
-        assert compare(target, read_both(lab, client, read)) == final
+        # 各入口の1回の再読取で、片側の最新版ともう一方の待機を一緒に表示できる。
+        for response in (lab.post("work", read), client.read_work(scope)):
+            snapshot = result(response)
+            one = compare_both(snapshot)
+            assert getattr(one, first["metric"]).latest == reviews[-1]
+            assert getattr(one, other_metric) == getattr(waiting_pair, other_metric)
+            with TestCase().assertRaisesRegex(ValueError, "observation revision not found"):
+                compare_both_revisions(snapshot, 5, 1)
+
+        assert lab.post("outcome", second_metric) == receipt(second_metric, 1)
+        confirmed_second = {
+            **second_metric, "request_id": uid(755), "expected_revision": 1, "finality": "final", "value": 4,
+            "note": "架空の別指標を確定4件に訂正した。",
+        }
+        assert lab.post("outcome", confirmed_second) == receipt(confirmed_second, 2)
+        corrected_second = {
+            **confirmed_second, "request_id": uid(756), "expected_revision": 2, "value": 5,
+            "note": "架空の別指標を確定5件に訂正した。",
+        }
+        assert lab.post("outcome", corrected_second) == receipt(corrected_second, 3)
+        # 比較に渡すのは、それぞれの入口で1回だけ取得した応答。
+        web, mcp = result(lab.post("work", read)), result(client.read_work(scope))
+        assert mcp == {**web, "can_record_action": False, "can_record_outcome": False}
         check_file(lambda: client.read_work(scope))
-        reopened = result(client.read_work(scope))
-        assert compare(target, reopened) == final
-        assert compare(target, reopened, revision=1) == missing
-        assert compare(target, reopened, revision=2) == provisional
-        assert compare(target, reopened, revision=3) == final
+        expected_entries = list(zip(
+            [request["observation_status"] for request in requests],
+            ("waiting", "missing", "missing", "missing", "below_goal", "achieved"),
+            reviews, strict=True,
+        ))
+        for reopened in (web, mcp):
+            target = restore_target(saved, selection, reopened)
+            with TestCase().assertRaises(ValueError):
+                restore_target(separate_plan, selection, reopened)
+            with TestCase().assertRaises(ValueError):
+                restore_target(revised_plan, selection, reopened)
+            history = compare_history(target, reopened)
+            assert history.latest == compare(target, reopened) == reviews[-1]
+            assert [(entry.observation_status, entry.previous_status, entry.review)
+                    for entry in history.revisions] == expected_entries
+            both = compare_both(reopened)
+            assert getattr(both, first["metric"]) == history
+            second_history = getattr(both, other_metric)
+            assert second_history.latest.target.goal == 3
+            assert second_history.latest.target.outcome_id == second_selection.outcome_id
+            assert [(entry.review.value, entry.review.finality, entry.review.status)
+                    for entry in second_history.revisions] == [
+                        (3, "provisional", "achieved"), (4, "final", "achieved"), (5, "final", "achieved"),
+                    ]
+            for revision, request in enumerate((second_metric, confirmed_second, corrected_second), start=1):
+                event, = (row for row in reopened["outcomes"]
+                          if (row["outcome_id"], row["revision"]) == (second_selection.outcome_id, revision))
+                check_event_fields(event, request, revision)
+                review = second_history.revisions[revision - 1].review
+                assert tuple(getattr(review, key) for key in EVIDENCE_FIELDS) == tuple(event[key] for key in EVIDENCE_FIELDS)
+            for review in reviews:
+                assert compare(target, reopened, revision=review.revision) == review
+            for revision, goal_difference, value_difference in (
+                (2, None, None), (4, None, None), (5, 1, -2), (6, -1, None),
+            ):
+                pair = compare_revisions(target, reopened, revision=revision)
+                assert (pair.selected, pair.latest) == (history.revisions[revision - 1], history.revisions[-1])
+                assert (pair.selected_goal_difference, pair.latest_goal_difference, pair.value_difference) == (
+                    goal_difference, -1, value_difference,
+                )
+                assert pair.same_revision == (revision == 6)
+            with TestCase().assertRaisesRegex(ValueError, "observation revision not found"):
+                compare_revisions(target, reopened, revision=7)
+            another_target = restore_target(revised_plan, revised_key, reopened)
+            assert compare_history(another_target, reopened).latest == other_revision
+
+            corrected = compare_both_revisions(reopened, 5, 2)
+            for pair, selected, latest, differences in (
+                (getattr(corrected, first["metric"]), history.revisions[4], history.revisions[5], (1, -1, -2)),
+                (getattr(corrected, other_metric), second_history.revisions[1], second_history.revisions[2], (1, 2, 1)),
+            ):
+                assert (pair.selected, pair.latest) == (selected, latest)
+                assert pair.selected.review.source_id != pair.latest.review.source_id
+                assert not pair.same_revision
+                assert (pair.selected_goal_difference, pair.latest_goal_difference, pair.value_difference) == differences
+
+            for foreign_plan in (separate_plan, revised_plan):
+                substituted = {**saved_targets, f"saved_{first['metric']}": foreign_plan}
+                with TestCase().assertRaisesRegex(ValueError, "target key mismatch"):
+                    compare_saved_target_revisions(
+                        reopened, **substituted,
+                        visits_revision=corrected.visits.selected.review.revision,
+                        receptions_revision=corrected.receptions.selected.review.revision,
+                    )
+
+            pending = compare_both_revisions(reopened, 1, 1)
+            unavailable = getattr(pending, first["metric"])
+            tentative = getattr(pending, other_metric)
+            assert (unavailable.selected, tentative.selected) == (history.revisions[0], second_history.revisions[0])
+            assert unavailable.selected.observation_status == "not_collected"
+            assert tentative.selected.review.finality == "provisional"
+            assert unavailable.selected_goal_difference is None and unavailable.value_difference is None
+            assert tentative.selected_goal_difference is None and tentative.value_difference is None
+
+            same = compare_both_revisions(reopened, 6, 2)
+            unchanged = getattr(same, first["metric"])
+            assert unchanged.same_revision and unchanged.selected == unchanged.latest == history.revisions[5]
+            assert (unchanged.selected_goal_difference, unchanged.latest_goal_difference,
+                    unchanged.value_difference) == (-1, -1, None)
+            assert getattr(same, other_metric) == getattr(corrected, other_metric)
+            for first_version, second_version in ((7, 2), (5, 4)):
+                with TestCase().assertRaisesRegex(ValueError, "observation revision not found"):
+                    compare_both_revisions(reopened, first_version, second_version)
+
+        other_scope = {**scope, "work_id": uid(757)}
+        for response in (lab.post("work", {**read, "scope": other_scope}), client.read_work(other_scope)):
+            assert response == DENIED
+            with TestCase().assertRaises(ValueError):
+                compare_both_revisions(response.get("result"), 5, 2)
 
         lab.sql("""
             DELETE FROM strait.work_grants
@@ -180,11 +366,22 @@ def workflow(lab, purpose):
               AND entry IN ('web','mcp') AND operation='read_work';
         """, "-v", "business=" + scope["business_id"], "-v", "purpose=" + scope["purpose"],
                 "-v", "work=" + scope["work_id"])
-        assert lab.post("work", read) == client.read_work(scope) == DENIED
+        for response in (lab.post("work", read), client.read_work(scope)):
+            assert response == DENIED
+            with TestCase().assertRaises(ValueError):
+                restore_target(saved, selection, response.get("result"))
+            with TestCase().assertRaises(ValueError):
+                compare_history(target, response.get("result"))
+            with TestCase().assertRaises(ValueError):
+                compare_revisions(target, response.get("result"), revision=5)
+            with TestCase().assertRaises(ValueError):
+                compare_both(response.get("result"))
+            with TestCase().assertRaises(ValueError):
+                compare_both_revisions(response.get("result"), 5, 2)
         check_file(lambda: lab.post("work", read), denied=True)
         check_file(lambda: client.read_work(scope), denied=True)
 
-    print(f"PASS: {purpose} HTTP の待ち・未取得・暫定0件・確定2件、MCP での再訪と観測版、閲覧の撤回")
+    print(f"PASS: {purpose} HTTP と MCP で計画の復元・待ち・判定履歴・2指標の指定版と最新版の照合・閲覧の撤回")
 
 
 if __name__ == "__main__":
