@@ -1,9 +1,7 @@
 """架空営業の受付に続く内部処理を、予約と確定で別の DB 接続を使って試す。"""
 import json
-import os
 from pathlib import Path
 import sys
-from unittest.mock import patch
 from uuid import UUID
 
 from lab import OTHER, SCOPE, laboratory, packet, uid
@@ -173,8 +171,7 @@ def test_revocation(lab):
 def test_lock(lab):
     run = accept(lab, 107)
     assert attempt(lab, run) == "1"
-    with patch.dict(os.environ, {**lab.pg, "PGDATA": lab.pg["PGHOST"] + "/cluster"}, clear=True), \
-            connection() as worker, connection() as owner:
+    with connection(lab) as worker, connection(lab) as owner:
         worker.send("BEGIN; SET LOCAL ROLE strait_app")
         for op in STEPS:
             worker.expect(f"SELECT strait.begin_access('{WEB}','{BUSINESS}','sales','{WORK}','worker','{op}')", "t")

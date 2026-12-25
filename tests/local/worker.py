@@ -1,4 +1,5 @@
 """架空営業の HTTP 受付を、別プロセスのワーカーで確定する。"""
+import os
 from pathlib import Path
 from subprocess import run
 import sys
@@ -47,11 +48,19 @@ def test_worker_entry(lab):
     rejected(worker(lab, env, ()))
     bad_id = "malformed-run-id"
     error = rejected(worker(lab, {**env, "STRAIT_RUN_ID": bad_id}))
+    # 子プロセスの起動に必要な OS 変数は、業務用の必須設定から分ける。
+    socket = ("STRAIT_SOCKET",)
+    tcp = ("STRAIT_LAB_PORT", "STRAIT_LAB_PASSWORD", "STRAIT_LAB_CLUSTER")
+    required, forbidden = (tcp, socket) if os.name == "nt" else (socket, tcp)
     private_values = (run_id, WEB, SECOND, OTHER, env["STRAIT_BUSINESS_ID"], env["STRAIT_WORK_ID"],
-                      env["STRAIT_SOCKET"], lab.token, bad_id)
+                      *(env[name] for name in required), lab.token, bad_id)
     assert all(value.encode() not in error for value in private_values)
 
-    for name in env:
+    for name in forbidden:
+        assert name not in env
+        assert rejected(worker(lab, {**env, name: "invalid"})) == error, name
+    for name in (*required, "STRAIT_BUSINESS_ID", "STRAIT_WORK_ID", "STRAIT_WORKER_ACTOR",
+                 "STRAIT_PURPOSE", "STRAIT_RUN_ID"):
         missing = {key: value for key, value in env.items() if key != name}
         assert rejected(worker(lab, missing)) == error, name
     for name, value in (("STRAIT_WORKER_ACTOR", SECOND), ("STRAIT_BUSINESS_ID", OTHER),

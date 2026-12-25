@@ -1,6 +1,5 @@
 """架空の営業提案への接触記録を、発行した接続ごとに隔離 DB で検査する。"""
 import sys
-from pathlib import Path
 from uuid import UUID
 
 from folio import configure
@@ -103,6 +102,6 @@ if __name__ == "__main__":
         boundaries(instance)
         lifecycle(instance)
         issued = instance.sql("SELECT issuance FROM strait_lab.mcp_issuances").splitlines()
-        log = Path(instance.pg["PGHOST"], "postgres.log").read_bytes().lower()
+        log = (instance.directory / "postgres.log").read_bytes().lower()
         assert issued and log and not any(key.encode("ascii") in log for key in issued)
         print("PASS: 発行した全 UUID が試験用 DB のログにない")

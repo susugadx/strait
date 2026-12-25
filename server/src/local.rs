@@ -120,9 +120,33 @@ impl Context {
     }
 }
 
+#[cfg(any(windows, test))]
+mod windows;
+
+const LAB_KEYS: [&str; 3] = [
+    "STRAIT_LAB_PORT",
+    "STRAIT_LAB_PASSWORD",
+    "STRAIT_LAB_CLUSTER",
+];
+const LAB_DB: &str = "strait_lab";
+const LAB_LOGIN: &str = "strait_local";
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+
+fn lab_config() -> tokio_postgres::Config {
+    let mut config = tokio_postgres::Config::new();
+    config
+        .dbname(LAB_DB)
+        .user(LAB_LOGIN)
+        .connect_timeout(CONNECT_TIMEOUT);
+    config
+}
+
 #[cfg(unix)]
 pub(crate) async fn connect() -> Result<Client, ErrorCode> {
     use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
+    if LAB_KEYS.iter().any(|key| env::var_os(key).is_some()) {
+        return Err(ErrorCode::Unavailable);
+    }
     let dir = PathBuf::from(env::var_os("STRAIT_SOCKET").ok_or(ErrorCode::Unavailable)?);
     let metadata = fs::symlink_metadata(&dir).map_err(|_| ErrorCode::Unavailable)?;
     if !metadata.is_dir()
@@ -134,18 +158,30 @@ pub(crate) async fn connect() -> Result<Client, ErrorCode> {
     {
         return Err(ErrorCode::Unavailable);
     }
-    let (client, connection) = tokio_postgres::Config::new()
+    let (client, connection) = lab_config()
         .host_path(&dir)
         .port(5432)
-        .dbname("strait_lab")
-        .user("strait_local")
-        .connect_timeout(Duration::from_secs(3))
         .connect(tokio_postgres::NoTls)
         .await
         .map_err(|_| ErrorCode::Unavailable)?;
     tokio::spawn(async move {
         let _ = connection.await;
     });
+    setup_session(&client).await?;
+    Ok(client)
+}
+
+#[cfg(windows)]
+pub(crate) async fn connect() -> Result<Client, ErrorCode> {
+    windows::connect(|key| env::var_os(key)).await
+}
+
+#[cfg(not(any(unix, windows)))]
+pub(crate) async fn connect() -> Result<Client, ErrorCode> {
+    Err(ErrorCode::Unavailable)
+}
+
+async fn setup_session(client: &Client) -> Result<(), ErrorCode> {
     // すべての入口で begin_access が要求する分離レベルを使う。
     client
         .batch_execute(
@@ -154,13 +190,7 @@ pub(crate) async fn connect() -> Result<Client, ErrorCode> {
              SET search_path=pg_catalog, strait, pg_temp",
         )
         .await
-        .map_err(|_| ErrorCode::Unavailable)?;
-    Ok(client)
-}
-
-#[cfg(not(unix))]
-pub(crate) async fn connect() -> Result<Client, ErrorCode> {
-    Err(ErrorCode::Unavailable)
+        .map_err(|_| ErrorCode::Unavailable)
 }
 
 pub async fn execute_local(entry: Entry, input: &[u8]) -> Response {

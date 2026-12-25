@@ -1,6 +1,5 @@
 """事業未定からの探索を、架空の出典と隔離 DB に接続した Web で往復する。"""
 import json
-import os
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -256,8 +255,7 @@ def check_other_entry(lab, scope, first):
 
 
 def save_during_revocation(lab, fresh):
-    env = {**lab.pg, "PGDATA": lab.pg["PGHOST"] + "/cluster"}
-    with patch.dict(os.environ, env, clear=True), connection() as owner, ThreadPoolExecutor(1) as pool:
+    with connection(lab) as owner, ThreadPoolExecutor(1) as pool:
         # 訂正を登録済みの資料だけ、旧版の保存許可を外して未確定のまま保持する。
         owner.expect("""
             BEGIN;
@@ -355,8 +353,7 @@ def concurrent_results(lab, read, record):
         candidate["results"].append(result)
         requests.append(save(candidate, 0x630 + index))
 
-    env = {**lab.pg, "PGDATA": lab.pg["PGHOST"] + "/cluster"}
-    with lab.http(), patch.dict(os.environ, env, clear=True), connection() as owner, ThreadPoolExecutor(2) as pool:
+    with lab.http(), connection(lab) as owner, ThreadPoolExecutor(2) as pool:
         owner.expect("""
             BEGIN;
             SELECT 1 FROM strait.works w WHERE w.purpose='exploration'

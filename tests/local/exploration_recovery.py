@@ -3,11 +3,11 @@ from contextlib import contextmanager
 from datetime import datetime
 import json
 import re
-from subprocess import PIPE, run
+from subprocess import CalledProcessError, PIPE, run
 from uuid import UUID
 
 from lab import empty_cluster
-from recovery import connection, permissions, reconcile
+from recovery import archive_command, permissions, reconcile
 
 
 def prepare_recovery(lab):
@@ -16,10 +16,20 @@ def prepare_recovery(lab):
         lab.sql("", "-f", f"db/fixtures/{name}.sql")
 
 
+def _run_archive(lab, name, archive=None):
+    command = archive_command(lab, name)
+    try:
+        return run(command, env=lab.pg, input=archive, stdout=PIPE, stderr=PIPE, check=True).stdout
+    except CalledProcessError as error:
+        # 診断には失敗した SQL が、標準出力には取得途中のデータが含まれ得る。
+        raise CalledProcessError(error.returncode, [name]) from None
+    except OSError:
+        raise RuntimeError(f"{name} を実行できません") from None
+
+
 def backup(lab):
     point = lab.sql("SELECT now() AT TIME ZONE 'UTC'")
-    archive = run(["pg_dump", *connection(lab), "--format=custom"],
-                  env=lab.pg, stdout=PIPE, check=True).stdout
+    archive = _run_archive(lab, "pg_dump")
     print(f"探索の復元点（更新停止中の取得開始） {point} UTC / {len(archive)} bytes")
     return archive
 
@@ -148,8 +158,7 @@ def reconcile_sources(lab, current):
 def restore(binaries, archive, current, scope, *, expected_sources=3):
     with empty_cluster(binaries) as lab:
         lab.sql("CREATE ROLE strait_app NOLOGIN NOINHERIT; CREATE ROLE strait_local NOLOGIN NOINHERIT;")
-        run(["pg_restore", *connection(lab), "--single-transaction"],
-            env=lab.pg, input=archive, stdout=PIPE, check=True)
+        _run_archive(lab, "pg_restore", archive)
         rows = source_permissions(lab)
         assert len(rows) == expected_sources > 0
         malformed = [{"may_save": None}, {"actor_id": ""}, {"business_id": "unknown"},

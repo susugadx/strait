@@ -1,16 +1,14 @@
 """架空の12日分の明細を、隔離 DB と実際の HTTP 入口で取り込み直す。"""
 import json
-import os
 import sys
 from subprocess import PIPE, run
-from unittest.mock import patch
 
 from folio import configure
 from intake import COST, INVALID, UNAVAILABLE, discard_response_body, grant_intake, json_bytes, receipt, request, row
 from intake_store import ANOTHER_WEB, TX, WEB, access, allow, begin, commit, connection
 from lab import OTHER, empty_cluster, laboratory, uid
 from publication_store import GRANT
-from recovery import connection as archive_connection, permissions, reconcile
+from recovery import archive_command, permissions, reconcile
 from sales import CONFLICT, DENIED, result
 
 
@@ -96,7 +94,7 @@ def check_initial(lab, scope, first, initial_days, legacy):
 
 
 def interrupt(lab, scope, first, following, initial_days):
-    dump = ["pg_dump", *archive_connection(lab), "--format=custom"]
+    dump = archive_command(lab, "pg_dump")
     archive = run(dump, env=lab.pg, check=True, stdout=PIPE, stderr=PIPE).stdout
     # この隔離 DB でのみ、受付を書いた後のチェックポイント更新を拒否させる。
     lab.sql("ALTER TABLE strait_lab.intake_checkpoints ADD CHECK (generation = 1)")
@@ -110,7 +108,7 @@ def interrupt(lab, scope, first, following, initial_days):
 
 
 def restore(lab, scope, archive, current):
-    command = ["pg_restore", *archive_connection(lab), "--single-transaction"]
+    command = archive_command(lab, "pg_restore")
     lab.sql("CREATE ROLE strait_app NOLOGIN NOINHERIT; CREATE ROLE strait_local NOLOGIN NOINHERIT;")
     run(command, env=lab.pg, input=archive, check=True, stdout=PIPE, stderr=PIPE)
     assert lab.sql("SELECT rolcanlogin FROM pg_roles WHERE rolname='strait_local'") == "f"
@@ -204,8 +202,7 @@ def check_publication_denied(lab, scope, details):
 
 def check_parallel_grants(lab, scope):
     business = scope["business_id"]
-    env = {**lab.pg, "PGDATA": lab.pg["PGHOST"] + "/cluster"}
-    with patch.dict(os.environ, env, clear=True), connection() as first, connection() as second:
+    with connection(lab) as first, connection(lab) as second:
         for client in (first, second):
             client.expect("SET SESSION AUTHORIZATION strait_local; SELECT session_user", "strait_local")
 

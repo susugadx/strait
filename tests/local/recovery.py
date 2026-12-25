@@ -358,6 +358,12 @@ def reconcile(lab, current):
     if not all(type(current.get(key)) is int and current[key] > 0
                for key in ("last_work", "last_action", "last_outcome", "last_intake")):
         return False
+    # 照合とログイン有効化は同じ取引。旧クラスタの資格は復元しない。
+    login = "ALTER ROLE strait_local LOGIN;"
+    if lab.windows is not None:
+        from windows_cluster import protected_login
+
+        login = protected_login(lab.windows.password)
     # 完全一致する行だけ残す。ダンプ後の新しい許可をここから発行しない。
     lab.sql("""
         BEGIN;
@@ -386,7 +392,7 @@ def reconcile(lab, current):
         SELECT setval('strait_lab.intake_grants_permission_id_seq',
                       greatest(last_value, :'last_intake'::bigint)) FROM strait_lab.intake_grants_permission_id_seq;
         GRANT strait_app TO strait_local;
-        ALTER ROLE strait_local LOGIN;
+    """ + login + """
         COMMIT;
     """, "-v", "current=" + json.dumps(current), "-v", "last_work=" + str(current["last_work"]),
             "-v", "last_action=" + str(current["last_action"]), "-v", "last_outcome=" + str(current["last_outcome"]),
@@ -394,17 +400,26 @@ def reconcile(lab, current):
     return True
 
 
-def connection(lab):
-    assert lab.sql("SELECT current_setting('server_version_num')::int / 10000 = 16 "
-                   "AND inet_server_addr() IS NULL AND current_database()='strait_lab' "
-                   "AND current_user='strait_lab_owner' AND current_setting('data_directory')=:'path';",
-                   "-v", "path=" + lab.pg["PGHOST"] + "/cluster") == "t"
-    return ["-w", "-h", lab.pg["PGHOST"], "-p", lab.pg["PGPORT"], "-U", lab.pg["PGUSER"],
-            "-d", lab.pg["PGDATABASE"]]
+def archive_command(lab, name):
+    flags = {"pg_dump": "--format=custom", "pg_restore": "--single-transaction"}
+    if name not in flags:
+        raise ValueError("復旧用ツールの対象外です")
+    if lab.windows is not None:
+        if lab.pg != lab.windows.client():
+            raise RuntimeError("復旧対象の管理用接続が変わりました")
+        prefix = lab.windows.archive_prefix(name)
+    else:
+        assert lab.sql("SELECT current_setting('server_version_num')::int / 10000 = 16 "
+                       "AND inet_server_addr() IS NULL AND current_database()='strait_lab' "
+                       "AND current_user='strait_lab_owner' AND current_setting('data_directory')=:'path';",
+                       "-v", "path=" + str(lab.data)) == "t"
+        prefix = [name, "-w", "-h", lab.pg["PGHOST"], "-p", lab.pg["PGPORT"], "-U", lab.pg["PGUSER"],
+                  "-d", lab.pg["PGDATABASE"]]
+    return [*prefix, flags[name]]
 
 
 def restore(lab, archive, current):
-    command = ["pg_restore", *connection(lab), "--single-transaction"]
+    command = archive_command(lab, "pg_restore")
     lab.sql("CREATE ROLE strait_app NOLOGIN NOINHERIT; CREATE ROLE strait_local NOLOGIN NOINHERIT;")
     broken = run(command, env=lab.pg, input=archive[:4], stdout=PIPE, stderr=PIPE)
     assert broken.returncode != 0 and lab.sql("SELECT to_regnamespace('strait') IS NULL") == "t"
@@ -435,7 +450,7 @@ def exercise(binaries):
     from resume import revoke
 
     with laboratory(binaries) as source:
-        dump = ["pg_dump", *connection(source), "--format=custom"]
+        dump = archive_command(source, "pg_dump")
         sales_case = prepare_work(source, SAVE)
 
         def publication(purpose, request_id):

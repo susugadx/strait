@@ -1,7 +1,6 @@
 """Web の実プロセスを隔離 DB に接続する。送信や外部の認証は行わない。"""
 from concurrent.futures import ThreadPoolExecutor
 import json
-from subprocess import PIPE, Popen
 import time
 import sys
 
@@ -179,14 +178,13 @@ def test_shared_source(lab):
     assert lab.sql("SELECT count(*) FROM strait.run_sources WHERE run_id=:'run'",
                    "-v", "run=" + shared["run_id"]) == "1"
     # 同じ出典を使った別実行で旧候補の提案を保存。読取後の認可で他接続を待機させる。
-    with Popen(["psql", "-XwqAt", "-v", "ON_ERROR_STOP=1", "-v", "run=" + shared["run_id"],
-                "-v", "actor=" + uid(26), "-v", "req=" + uid(65)],
-               env=lab.pg, text=True, stdin=PIPE, stdout=PIPE) as owner:
+    with lab.psql_session("run=" + shared["run_id"], "actor=" + uid(26), "req=" + uid(65)) as owner:
         with ThreadPoolExecutor(max_workers=1) as pool:
             try:
-                print("BEGIN; SELECT grant_id FROM strait.work_grants "
-                      "WHERE operation='save_draft' FOR UPDATE;", file=owner.stdin, flush=True)
-                assert owner.stdout.readline().strip().isdigit()
+                owner.send("BEGIN; SELECT grant_id FROM strait.work_grants "
+                           "WHERE operation='save_draft' FOR UPDATE;")
+                reply = owner.receive()
+                assert reply.isdigit()
                 wrong = {**SAVE["draft"], "candidate_id": uid(999)}
                 waiting = pool.submit(lab.post, "work", {**SAVE, "request_id": uid(65), "draft": wrong})
                 for _ in range(60):
@@ -196,7 +194,7 @@ def test_shared_source(lab):
                     time.sleep(.02)
                 else:
                     raise RuntimeError("保存許可待ちを確認できなかった")
-                print("""
+                owner.send("""
                     INSERT INTO strait.artifact_revisions
                         (business_id,purpose,work_id,artifact_id,revision,run_id,content)
                         SELECT business_id,purpose,work_id,artifact_id,2,:'run',content
@@ -208,9 +206,9 @@ def test_shared_source(lab):
                         SELECT business_id,:'actor',:'req',purpose,work_id,artifact_id,2
                         FROM strait.artifact_revisions WHERE revision=2;
                     COMMIT;
-                """, file=owner.stdin, flush=True)
+                """)
             finally:
-                owner.stdin.close()
+                owner.close()
             assert owner.wait(timeout=8) == 0
             assert waiting.result() == CONFLICT
     current = result(lab.post("work", READ))

@@ -1,9 +1,8 @@
 """ブラウザーの保存、専用 MCP の再開、結果追記を順に実行する。"""
 from pathlib import Path
 from subprocess import Popen, PIPE
-from select import select
 import sys
-from browser_steps import expect
+from browser_steps import expect, wait_event
 
 sys.path.extend(str(Path(__file__).resolve().parents[1] / name) for name in ("local", "mcp"))
 from lab import SCOPE, OTHER, laboratory, packet, fixture, uid
@@ -16,8 +15,7 @@ def exercise(lab):
         try:
             with lab.http():
                 expect(browser, "open", {"origin": lab.url, "token": lab.token})
-                if not select([browser.stdout], [], [], 45)[0]:
-                    raise TimeoutError("条件変更待ち")
+                wait_event(browser, "条件変更待ち")
                 # 利用者が手入力していない項目だけ、新しい仕事の条件へ追従する。
                 revised = packet()
                 revised.update(run_id=uid(70), recorded_at="2026-12-16T04:00:00Z")
@@ -49,16 +47,14 @@ def exercise(lab):
                     lab.sql("DELETE FROM strait.work_grants WHERE entry='mcp'")
                     assert client.read_work(SCOPE) == denied
                     expect(browser, "open", {"origin": lab.url, "token": lab.token})
-                    if not select([browser.stdout], [], [], 45)[0]:
-                        raise TimeoutError("書込許可の撤回待ち")
+                    wait_event(browser, "書込許可の撤回待ち")
                     updated = lab.post("work", fixture("read_work.request"))["result"]
                     assert sorted(d["revision"] for d in updated["drafts"]) == [1, 1, 1, 2]
                     assert len({d["artifact_id"] for d in updated["drafts"]}) == 3
                     assert saved in updated["drafts"]
                     lab.sql("DELETE FROM strait.work_grants WHERE entry='web' AND operation='save_draft'")
                     expect(browser, "read-only")
-                    if not select([browser.stdout], [], [], 45)[0]:
-                        raise TimeoutError("接触結果の確認待ち")
+                    wait_event(browser, "接触結果の確認待ち")
                     assert lab.post("work", fixture("read_work.request"))["result"] == updated
                     lab.sql("DELETE FROM strait.work_grants WHERE entry='web'")
                     expect(browser, "revoke")

@@ -1,10 +1,8 @@
 """架空の自社集客の実績を、出典・版・許可ごとに使い捨て DB で照合する。"""
 
 import json
-import os
 import sys
 from pathlib import Path
-from unittest.mock import patch
 
 from lab import OTHER, SCOPE, empty_cluster, uid
 
@@ -206,8 +204,7 @@ def renewal(lab, reader, writer):
 
 
 def concurrent(lab, reader, writer):
-    env = {**lab.pg, "PGDATA": lab.pg["PGHOST"] + "/cluster"}
-    with patch.dict(os.environ, env, clear=True), connection() as owner, connection() as app1, connection() as app2:
+    with connection(lab) as owner, connection(lab) as app1, connection(lab) as app2:
         for client in (app1, app2):
             client.expect("SET SESSION AUTHORIZATION strait_local; SELECT session_user", "strait_local")
             client.expect(f"{TX} {access()}", "t")
@@ -272,9 +269,7 @@ def retention(lab):
     first = allow(lab, "import", GA)
     assert app(lab, store(first, source=GA, medium="ga4")) == "t"
     lab.sql(revoke(first))
-    env = {**lab.pg, "PGDATA": lab.pg["PGHOST"] + "/cluster"}
-    with (patch.dict(os.environ, env, clear=True), connection() as owner,
-          connection() as client, connection() as importer):
+    with connection(lab) as owner, connection(lab) as client, connection(lab) as importer:
         # 期限の設定前に接続を完了し、2つの待機確認（各5秒）より期限を長く取る。
         begin = TX.replace("10s", "30s")
         owner.expect("SET statement_timeout='30s'; SELECT 1", "1")

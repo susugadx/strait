@@ -1,6 +1,5 @@
 """架空の原稿・報告を HTTP で保存し、施策の記録は DB の実行ロールで検査する。"""
 import json
-import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -188,11 +187,10 @@ def reminder_rows(lab, purpose, **options):
 
 def concurrent_reminders(lab, purpose, first_sql, expected):
     before = reminder_rows(lab, purpose)
-    env = {**lab.pg, "PGDATA": lab.pg["PGHOST"] + "/cluster"}
     begin = f"""BEGIN; SET LOCAL ROLE strait_app;
         SELECT strait.begin_access('{uid(26)}','{SCOPE["business_id"]}','{purpose}',
                                    '{SCOPE["work_id"]}','web','read_work')"""
-    with patch.dict(os.environ, env, clear=True), connection() as first, connection() as second:
+    with connection(lab) as first, connection(lab) as second:
         for client in (first, second):
             client.expect("SET SESSION AUTHORIZATION strait_local; SELECT session_user", "strait_local")
             client.expect(begin, "t")

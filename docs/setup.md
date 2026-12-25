@@ -48,6 +48,16 @@ done
 (cd analysis && python3.12 -B -m unittest discover -s tests -v)
 ```
 
+### HTTP 起動とブラウザーの合図を待つ試験
+
+リポジトリのルートで Python 3.12 を使います。Windows の PowerShell では次を実行します。Linux では同じ引数で `python3.12` を使います。
+
+```powershell
+python -B tests/local/test_pipe_lines.py -v
+```
+
+架空の子プロセスだけで、連続した合図、先読みと応答の順序、改行が届かない場合の期限切れ、途中終了を確認します。実際の HTTP 起動では15秒、ブラウザーの合図では45秒以内に改行まで届くことを求めます。起動 URL と合図は改行を除いて最大4096文字です。実 DB と実ブラウザーの検査は[営業](sales.md)と[Web](web.md)の手順で別に行います。
+
 ## 公開前に確認する
 
 Linux x86_64 のクリーンなチェックアウトで、リポジトリのルートから次を実行します。Bash、curl、tar、sha256sum、上記の Rust と Node.js 22.20.0、npm を用意します。[Web の依存検査](web.md#公開前の依存検査)も含みます。

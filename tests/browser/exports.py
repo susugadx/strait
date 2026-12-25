@@ -1,8 +1,6 @@
 """顧客報告の CSV・PNG を隔離した Web と専用 MCP で照合する。"""
 import csv
-import os
 import time
-from unittest.mock import patch
 from io import StringIO
 from pathlib import Path
 from subprocess import PIPE, Popen
@@ -124,8 +122,7 @@ def race(lab, browser, scope, read_first):
                   "-v", "work=" + scope["work_id"]).splitlines()
     assert len(ids) == 2
     remove = f"WITH d AS (DELETE FROM strait.work_grants WHERE grant_id IN ({int(ids[0])},{int(ids[1])}) RETURNING 1) SELECT count(*) FROM d"
-    env = {**lab.pg, "PGDATA": lab.pg["PGHOST"] + "/cluster"}
-    with patch.dict(os.environ, env, clear=True), connection() as owner, connection() as gate:
+    with connection(lab) as owner, connection(lab) as gate:
         if read_first:
             # 閲覧の認可後、明細の取得直前で待たせる。撤回は同じ読取を待つ。
             gate.expect("BEGIN; LOCK strait.work_runs IN ACCESS EXCLUSIVE MODE; SELECT 1", "1")
