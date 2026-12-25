@@ -51,7 +51,33 @@ function unavailable(): never {
   throw new ApiError('unavailable');
 }
 
-type OperationPath = '/api/work' | '/api/contact' | '/api/action' | '/api/outcome' | '/api/research' | '/api/file-report';
+type OperationPath = '/api/work' | '/api/contact' | '/api/action' | '/api/outcome' | '/api/research' | '/api/file-report' | '/api/selection';
+
+// 手動確認の一覧は件数だけでは本文の大きさが決まらない。展開後のバイト数を数える。
+async function selectionBody(response: Response): Promise<unknown> {
+  const reader = response.body?.getReader();
+  if (!reader) return unavailable();
+  try {
+    if (!/^application\/json(?:\s*;\s*charset\s*=\s*(?:"utf-8"|utf-8))?$/i.test(response.headers.get('content-type') ?? '')) {
+      return unavailable();
+    }
+    const decoder = new TextDecoder('utf-8', { fatal: true });
+    let bytes = 0;
+    let json = '';
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) return JSON.parse(json + decoder.decode());
+      bytes += value.byteLength;
+      if (bytes > 4 * 1024 * 1024) return unavailable();
+      json += decoder.decode(value, { stream: true });
+    }
+  } catch {
+    return unavailable();
+  } finally {
+    void reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
 
 async function post(token: string, path: '/api/context' | OperationPath, input: object, signal?: AbortSignal) {
   const timeout = AbortSignal.timeout(15_000);
@@ -73,7 +99,7 @@ async function post(token: string, path: '/api/context' | OperationPath, input: 
     throw new ApiError('too_large');
   }
 
-  const body = asRecord(await response.json());
+  const body = asRecord(await (path === '/api/selection' ? selectionBody(response) : response.json()));
   if (body?.status === 'error') {
     switch (body.code) {
       case 'invalid_input':
@@ -117,10 +143,15 @@ export async function resultOf(token: string, path: OperationPath, request: obje
 export async function readContext(token: string, signal?: AbortSignal): Promise<{
   scope: DeskScope;
   researchDemo: boolean;
+  selectionDemo?: true;
 }> {
   const body = await post(token, '/api/context', {}, signal);
   if (!isScope(body.scope)) return unavailable();
   const { business_id, work_id, purpose } = body.scope;
+  if (body.selection_demo === true) {
+    if (purpose !== 'sales' || body.research_demo === true) return unavailable();
+    return { scope: { business_id, work_id, purpose }, researchDemo: false, selectionDemo: true };
+  }
   return {
     scope: { business_id, work_id, purpose },
     researchDemo: purpose === 'sales' && body.research_demo === true,
