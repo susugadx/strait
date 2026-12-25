@@ -1,8 +1,10 @@
 use serde_json::{Value, json};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use strait_contract::{Finality, Id, Purpose, Revision, SourceRef, Timestamp, WorkScope};
+use strait_intake::improvement::resume::{Claim, Pending, Verification, VerificationStart};
 use strait_intake::{
     Current, Decision, Definition, Entry, Intake, Metric, Observation, Target,
-    improvement::{Error, Improvement, Report, Request, RequestKey, Started, Status},
+    improvement::{Error, Improvement, Report, Request, RequestKey, Started, Status, resume},
     qualification::{Access, Fault, Hold, Review, Source, Unresolved},
 };
 
@@ -805,10 +807,9 @@ fn recovered_measurement_is_not_permission_to_publish_with_a_gap() {
     assert_eq!(history[5], expected(6, 0));
 }
 
-#[test]
-fn recorded_missing_requires_a_separately_authorized_correction() {
-    let (mut source, mut intake) = existing();
-    let (review, key) = (review(), key());
+fn recorded_missing() -> (Source, Intake, Target, String) {
+    let (source, mut intake) = existing();
+    let review = review();
     let scope = review.scope;
     let id_source = review.definition.source_id;
     let mut data: Value = serde_json::from_str(&sample("observation", 4, 0)).unwrap();
@@ -823,6 +824,16 @@ fn recorded_missing_requires_a_separately_authorized_correction() {
     };
     intake.track(scope, report, &[previous]).unwrap();
     let missing = data.to_string().replace("observation", COLUMN);
+    (source, intake, report, missing)
+}
+
+#[test]
+fn recorded_missing_requires_a_separately_authorized_correction() {
+    let (mut source, mut intake, report, missing) = recorded_missing();
+    let (review, key) = (review(), key());
+    let scope = review.scope;
+    let id_source = review.definition.source_id;
+    let previous = expected(4, 0).source;
     let zero = sample(COLUMN, 5, 0);
     {
         let mut case = request_for(&mut source, &mut intake, missing.as_bytes());
@@ -1076,4 +1087,944 @@ fn wrong_revision_at_start_does_not_hold_current_and_valid_input_needs_no_reques
         panic!("正常な再取得に依頼は不要");
     };
     assert_eq!(receipt.rows, [Decision::Updated]);
+}
+
+fn interrupted() -> Vec<u8> {
+    let (mut source, mut intake) = existing();
+    let permission = review();
+    let report = Target::Report {
+        id: id(6),
+        revision: rev(1),
+    };
+    intake
+        .track(permission.scope, report, &[expected(3, 5).source])
+        .unwrap();
+    let next = sample(RENAMED, 4, 0);
+    source
+        .rename(
+            permission,
+            RENAMED,
+            sample(COLUMN, 4, 0).as_bytes(),
+            next.as_bytes(),
+            expected(4, 0),
+        )
+        .unwrap();
+    let bad = next.replace("件", "件／日");
+    let mut case = request_for(&mut source, &mut intake, bad.as_bytes());
+    resume::save(&mut case, permission, &[permission.definition]).unwrap()
+}
+
+fn collect_after_interrupt(report: Report) -> Vec<u8> {
+    collect_saved(&interrupted(), report)
+}
+
+fn collect_saved(bytes: &[u8], report: Report) -> Vec<u8> {
+    let empty = Review {
+        exploration_remaining: Some(0),
+        ..review()
+    };
+    let definitions = &[empty.definition];
+    resume::restore(empty, definitions, key(), deadline(), bytes, |case| {
+        assert_eq!(
+            case.request(empty),
+            Ok(Request {
+                key: key(),
+                handoff: Fault::Unit.handoff(),
+            })
+        );
+        assert_eq!(
+            case.status(empty, key(), before()),
+            Ok(Status::AwaitingReport)
+        );
+        case.receive(empty, key(), before(), report).unwrap();
+        if report == Report::Fixed {
+            assert_no_direct_verification(case);
+        }
+        resume::save(case, empty, definitions).unwrap()
+    })
+    .unwrap()
+}
+
+fn pending(bytes: &[u8]) -> Pending<'_> {
+    Pending {
+        key: key(),
+        deadline: deadline(),
+        generation: 2,
+        bytes,
+    }
+}
+
+// 架空の信頼側。保存世代が変わっても同じ依頼の開始記録は一つ。
+struct Journal<'a> {
+    current: Pending<'a>,
+    started: AtomicBool,
+}
+
+impl<'a> Journal<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self {
+            current: pending(bytes),
+            started: AtomicBool::new(false),
+        }
+    }
+
+    fn claim(&self, start: VerificationStart<'_>) -> Claim {
+        if start.scope != review().scope
+            || start.definition != review().definition
+            || start.request.key != self.current.key
+            || start.request.deadline != self.current.deadline
+            || start.request.generation != self.current.generation
+            || start.request.bytes != self.current.bytes
+            || start.received_at != before()
+            || self.started.swap(true, Ordering::SeqCst)
+        {
+            return Claim::Hold;
+        }
+        Claim::Recorded
+    }
+}
+
+fn verify_unit(bytes: &[u8], passed: bool) -> Vec<u8> {
+    let journal = Journal::new(bytes);
+    let (result, saved) = resume::verify(
+        review(),
+        &[review().definition],
+        pending(bytes),
+        |start| journal.claim(start),
+        |_, _| {
+            assert!(journal.started.load(Ordering::SeqCst));
+            passed
+        },
+    )
+    .unwrap();
+    let expected = if passed {
+        Verification::Passed { correction: None }
+    } else {
+        Verification::Failed
+    };
+    assert_eq!(result, expected);
+    saved
+}
+
+fn assert_no_direct_verification(case: &mut Improvement<'_>) {
+    let (review, key) = (review(), key());
+    assert_eq!(
+        case.verify(review, key, |_, _| panic!("開始記録のない追試")),
+        Err(Error::SavedRequest)
+    );
+    assert_eq!(
+        case.authorize_correction(review, key, rev(5)),
+        Err(Error::VerificationRequired)
+    );
+    assert_eq!(
+        case.recover(review, key, sample(RENAMED, 4, 0).as_bytes()),
+        Err(Error::VerificationRequired)
+    );
+    assert!(resume::save_verified(case, review, &[review.definition]).is_err());
+}
+
+#[test]
+fn saving_before_or_after_receipt_blocks_the_original_direct_path() {
+    let (review, key) = (review(), key());
+    for before_receipt in [true, false] {
+        let (mut source, mut intake) = existing();
+        let bad = sample(COLUMN, 4, 0).replace("件", "件／日");
+        let mut case = request_for(&mut source, &mut intake, bad.as_bytes());
+        if before_receipt {
+            resume::save(&mut case, review, &[review.definition]).unwrap();
+        }
+        case.receive(review, key, before(), Report::Fixed).unwrap();
+        if !before_receipt {
+            resume::save(&mut case, review, &[review.definition]).unwrap();
+        }
+        assert_no_direct_verification(&mut case);
+    }
+}
+
+#[test]
+fn a_trial_requires_current_permission_and_a_matching_fixed_report_before_claim() {
+    let review = review();
+    let refuse = |permission: Review, request: Pending<'_>| {
+        resume::verify(
+            permission,
+            &[permission.definition],
+            request,
+            |_| panic!("照合前に開始を記録しない"),
+            |_, _| panic!("照合前に追試しない"),
+        )
+        .unwrap_err()
+    };
+    for bytes in [
+        interrupted(),
+        collect_after_interrupt(Report::Unresolved),
+        verified_missing(true),
+    ] {
+        assert_eq!(refuse(review, pending(&bytes)), resume::Error::Invalid);
+    }
+    let bytes = collect_after_interrupt(Report::Fixed);
+    let request = pending(&bytes);
+    let mut other = review;
+    other.scope.work_id = id(8);
+    let mut source = review;
+    source.definition.source_id = id(8);
+    for permission in [other, source] {
+        assert_eq!(refuse(permission, request), resume::Error::Invalid);
+    }
+    let mut revision = request;
+    revision.key.revision = rev(5);
+    let mut correlation = request;
+    correlation.key.request_id = id(8);
+    let mut due = request;
+    due.deadline = before();
+    for wrong in [revision, correlation, due] {
+        assert_eq!(refuse(review, wrong), resume::Error::Invalid);
+    }
+    let mut revoked = review;
+    revoked.active = false;
+    let mut unchecked = review;
+    unchecked.meaning_verified = false;
+    let mut empty = review;
+    empty.exploration_remaining = Some(0);
+    let mut unknown = review;
+    unknown.exploration_remaining = None;
+    for (permission, reason) in [
+        (revoked, Unresolved::Held(Hold::Revoked)),
+        (unchecked, Unresolved::Quarantined(Fault::Meaning)),
+        (empty, Unresolved::Held(Hold::Quota)),
+        (unknown, Unresolved::Held(Hold::Quota)),
+    ] {
+        assert_eq!(
+            refuse(permission, request),
+            resume::Error::Collection(reason)
+        );
+    }
+}
+
+fn assert_held(request: Pending<'_>, claim: impl FnOnce(VerificationStart<'_>) -> Claim) {
+    assert!(matches!(
+        resume::verify(review(), &[review().definition], request, claim, |_, _| {
+            panic!("開始が確認できない追試")
+        }),
+        Err(resume::Error::StartUnconfirmed)
+    ));
+}
+
+#[test]
+fn one_trial_for_two_readers_even_after_losing_the_result_and_resaving() {
+    let bytes = collect_after_interrupt(Report::Fixed);
+    let mut journal = Journal::new(&bytes);
+    let mut stale = pending(&bytes);
+    stale.generation -= 1;
+    assert_held(stale, |start| journal.claim(start));
+    let trials = AtomicUsize::new(0);
+    let barrier = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        let attempt = || {
+            barrier.wait();
+            resume::verify(
+                review(),
+                &[review().definition],
+                pending(&bytes),
+                |start| journal.claim(start),
+                |_, _| {
+                    assert!(journal.started.load(Ordering::SeqCst));
+                    trials.fetch_add(1, Ordering::SeqCst);
+                    true
+                },
+            )
+        };
+        let first = scope.spawn(attempt);
+        let second = attempt();
+        let results = [first.join().unwrap(), second];
+        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+        assert!(results.contains(&Err(resume::Error::StartUnconfirmed)));
+    });
+    assert_eq!(trials.load(Ordering::SeqCst), 1);
+    assert_held(pending(&bytes), |start| journal.claim(start));
+    let saved = resend_after_interruption(&bytes);
+    journal.current.generation += 1;
+    journal.current.bytes = &saved;
+    assert_held(journal.current, |start| journal.claim(start));
+}
+
+fn resend_after_interruption(bytes: &[u8]) -> Vec<u8> {
+    let (review, key) = (review(), key());
+    let definitions = &[review.definition];
+    resume::restore(review, definitions, key, deadline(), bytes, |case| {
+        case.receive(review, key, deadline(), Report::Fixed)
+            .unwrap();
+        assert_no_direct_verification(case);
+        let saved = resume::save(case, review, definitions).unwrap();
+        assert!(saved == bytes);
+        saved
+    })
+    .unwrap()
+}
+
+#[test]
+fn lost_claim_response_and_unknown_records_do_not_run_a_trial() {
+    let bytes = collect_after_interrupt(Report::Fixed);
+    let journal = Journal::new(&bytes);
+    assert_held(pending(&bytes), |start| {
+        assert!(matches!(journal.claim(start), Claim::Recorded));
+        Claim::Hold
+    });
+    assert_held(pending(&bytes), |start| journal.claim(start));
+    assert_held(pending(&resend_after_interruption(&bytes)), |_| Claim::Hold);
+}
+
+#[test]
+fn resume_twice_keeps_the_first_answer_tested_settings_and_one_recheck() {
+    recover_saved(&collect_after_interrupt(Report::Fixed));
+}
+
+fn recover_saved(bytes: &[u8]) {
+    let (review, key) = (review(), key());
+    let definitions = &[review.definition];
+    let unknown = Review {
+        exploration_remaining: None,
+        ..review
+    };
+    let later = time("2026-12-10T13:00:00Z");
+    let next = sample(RENAMED, 4, 0);
+    resume::restore(unknown, definitions, key, deadline(), bytes, |case| {
+        assert_eq!(
+            case.status(unknown, key, later),
+            Ok(Status::AwaitingVerification)
+        );
+        case.receive(unknown, key, later, Report::Fixed).unwrap();
+        assert_eq!(
+            case.receive(unknown, key, later, Report::Unresolved),
+            Err(Error::ConflictingReport)
+        );
+        assert!(resume::save(case, unknown, definitions).unwrap() == bytes);
+        let quota = || Error::Collection(Unresolved::Held(Hold::Quota));
+        assert_eq!(
+            case.verify(unknown, key, |_, _| panic!("探索不可")),
+            Err(quota())
+        );
+        assert_no_direct_verification(case);
+    })
+    .unwrap();
+
+    let saved = verify_unit(bytes, true);
+    let passed = Verification::Passed { correction: None };
+    let (mut source, mut intake, ()) = with_verified(&saved, passed, |case| {
+        let quota = || Error::Collection(Unresolved::Held(Hold::Quota));
+        assert!(matches!(
+            resume::save(case, review, definitions),
+            Err(resume::Error::AfterVerification)
+        ));
+        assert_eq!(case.recover(unknown, key, next.as_bytes()), Err(quota()));
+        assert_eq!(
+            case.recover(review, key, sample(RENAMED, 4, 1).as_bytes()),
+            Err(Error::Collection(Unresolved::Quarantined(Fault::Mismatch)))
+        );
+        let receipt = case.recover(review, key, next.as_bytes()).unwrap().unwrap();
+        assert_eq!(receipt.rows, [Decision::Updated]);
+        assert_eq!(
+            receipt.recheck,
+            [Target::Report {
+                id: id(6),
+                revision: rev(1)
+            }]
+        );
+        assert_eq!(case.recover(unknown, key, next.as_bytes()), Ok(None));
+        assert!(matches!(
+            resume::save(case, review, definitions),
+            Err(resume::Error::AfterVerification)
+        ));
+    });
+    let old = expected(3, 5);
+    assert_eq!(intake.cited(review.scope, old.source), Ok(old));
+    assert_eq!(
+        intake.current(review.scope, review.definition.source_id),
+        Ok(Current::Available(expected(4, 0)))
+    );
+    source.restore(review).unwrap();
+    let replay = source
+        .recover(review, &mut intake, rev(4), sample(COLUMN, 4, 0).as_bytes())
+        .unwrap();
+    assert_eq!(replay.rows, [Decision::Replay]);
+    assert!(replay.recheck.is_empty());
+}
+
+fn verified_missing(passed: bool) -> Vec<u8> {
+    let (mut source, mut intake, _, missing) = recorded_missing();
+    let mut case = request_for(&mut source, &mut intake, missing.as_bytes());
+    let (review, key) = (review(), key());
+    case.receive(review, key, before(), Report::Fixed).unwrap();
+    assert_eq!(
+        case.verify(review, key, |trial, review| {
+            trial
+                .rename(
+                    review,
+                    RENAMED,
+                    sample(COLUMN, 5, 0).as_bytes(),
+                    sample(RENAMED, 5, 0).as_bytes(),
+                    expected(5, 0),
+                )
+                .unwrap();
+            passed
+        }),
+        Ok(passed)
+    );
+    resume::save_verified(&case, review, &[review.definition]).unwrap()
+}
+
+fn with_verified<R>(
+    bytes: &[u8],
+    expected: Verification,
+    next: impl FnOnce(&mut Improvement<'_>) -> R,
+) -> (Source, Intake, R) {
+    let empty = Review {
+        exploration_remaining: None,
+        ..review()
+    };
+    let definitions = &[empty.definition];
+    let key = key();
+    resume::restore_verified(
+        empty,
+        definitions,
+        key,
+        deadline(),
+        expected,
+        bytes,
+        |case| {
+            let later = time("2026-12-10T13:00:00Z");
+            let passed = expected != Verification::Failed;
+            let status = if passed {
+                Status::AwaitingRecovery
+            } else {
+                Status::Unresolved
+            };
+            assert_eq!(case.request(empty).unwrap().key, key);
+            assert_eq!(case.status(empty, key, later), Ok(status));
+            case.receive(empty, key, later, Report::Fixed).unwrap();
+            assert_eq!(
+                case.receive(empty, key, later, Report::Unresolved),
+                Err(Error::ConflictingReport)
+            );
+            assert_eq!(
+                case.verify(empty, key, |_, _| panic!("追試を繰り返さない")),
+                Ok(passed)
+            );
+            assert_eq!(
+                resume::save(case, empty, definitions),
+                Err(resume::Error::AfterVerification)
+            );
+            assert!(resume::save_verified(case, empty, definitions).unwrap() == bytes);
+            next(case)
+        },
+    )
+    .unwrap()
+}
+
+fn selected(n: i32) -> Verification {
+    Verification::Passed {
+        correction: Some(rev(n)),
+    }
+}
+
+fn select_correction(bytes: &[u8], n: i32) -> Vec<u8> {
+    let (review, key) = (review(), key());
+    let (_, _, saved) = with_verified(bytes, Verification::Passed { correction: None }, |case| {
+        let empty = Review {
+            exploration_remaining: Some(0),
+            ..review
+        };
+        assert_eq!(
+            case.authorize_correction(empty, key, rev(n)),
+            Err(Error::Collection(Unresolved::Held(Hold::Quota)))
+        );
+        case.authorize_correction(review, key, rev(n)).unwrap();
+        resume::save_verified(case, review, &[review.definition]).unwrap()
+    });
+    saved
+}
+
+fn quarantine_correction(bytes: &[u8]) -> Vec<u8> {
+    let (review, key) = (review(), key());
+    let (_, _, saved) = with_verified(bytes, selected(5), |case| {
+        let wrong_unit = sample(RENAMED, 5, 0).replace("件", "件／日");
+        assert_eq!(
+            case.recover(review, key, wrong_unit.as_bytes()),
+            Err(Error::Collection(Unresolved::Quarantined(Fault::Unit)))
+        );
+        resume::save_verified(case, review, &[review.definition]).unwrap()
+    });
+    saved
+}
+
+fn recover_correction(bytes: &[u8]) {
+    let (review, key) = (review(), key());
+    let (mut source, mut intake, ()) = with_verified(bytes, selected(5), |case| {
+        let empty = Review {
+            exploration_remaining: Some(0),
+            ..review
+        };
+        case.authorize_correction(empty, key, rev(5)).unwrap();
+        assert_eq!(
+            case.authorize_correction(review, key, rev(6)),
+            Err(Error::WrongRevision)
+        );
+        for n in [4, 6] {
+            assert_eq!(
+                case.recover(review, key, sample(RENAMED, n, 0).as_bytes()),
+                Err(Error::WrongRevision)
+            );
+        }
+        let zero = sample(RENAMED, 5, 0);
+        assert_eq!(
+            case.recover(empty, key, zero.as_bytes()),
+            Err(Error::Collection(Unresolved::Held(Hold::Quota)))
+        );
+        assert_eq!(
+            case.recover(review, key, sample(RENAMED, 5, 1).as_bytes()),
+            Err(Error::Collection(Unresolved::Quarantined(Fault::Mismatch)))
+        );
+        let first = case.recover(review, key, zero.as_bytes()).unwrap().unwrap();
+        assert_eq!(first.rows, [Decision::Updated]);
+        assert_eq!(
+            first.recheck,
+            [Target::Report {
+                id: id(6),
+                revision: rev(1),
+            }]
+        );
+        assert_eq!(case.recover(empty, key, zero.as_bytes()), Ok(None));
+        assert_eq!(case.receipt(empty, key).unwrap().unwrap().recheck.len(), 1);
+        assert_eq!(case.status(empty, key, deadline()), Ok(Status::Resolved));
+        assert!(resume::save_verified(case, review, &[review.definition]).is_err());
+    });
+    assert_eq!(
+        intake
+            .cited(review.scope, expected(4, 0).source)
+            .unwrap()
+            .observation,
+        Observation::Missing
+    );
+    assert_eq!(
+        intake.current(review.scope, review.definition.source_id),
+        Ok(Current::Available(expected(5, 0)))
+    );
+    source.restore(review).unwrap();
+    let replay = source
+        .recover(review, &mut intake, rev(5), sample(COLUMN, 5, 0).as_bytes())
+        .unwrap();
+    assert_eq!(replay.rows, [Decision::Replay]);
+    assert!(replay.recheck.is_empty());
+}
+
+fn resume_failed(bytes: &[u8]) {
+    let (review, key) = (review(), key());
+    let (mut source, intake, ()) = with_verified(bytes, Verification::Failed, |case| {
+        assert_eq!(
+            case.authorize_correction(review, key, rev(5)),
+            Err(Error::VerificationRequired)
+        );
+        assert_eq!(
+            case.recover(review, key, sample(COLUMN, 4, 0).as_bytes()),
+            Err(Error::VerificationRequired)
+        );
+    });
+    assert_eq!(
+        source.restore(review),
+        Err(Unresolved::Held(Hold::NoPreviousSetting))
+    );
+    assert_eq!(
+        intake.current(review.scope, review.definition.source_id),
+        Ok(Current::Held {
+            last: Some(expected(4, 0).source)
+        })
+    );
+}
+
+#[test]
+fn resume_in_new_processes_before_and_after_receipt() {
+    use std::env;
+    use std::io::{Read, Write};
+    use std::process::{Command, Stdio};
+
+    const TEST: &str = "resume_in_new_processes_before_and_after_receipt";
+    const STAGE: &str = "STRAIT_IMPROVEMENT_TEST_STAGE";
+    const ARGS: [&str; 3] = ["--exact", TEST, "--nocapture"];
+    const LIMIT: usize = 16 * 1024;
+
+    fn run(stage: &str, bytes: &[u8]) {
+        assert!(bytes.len() <= LIMIT);
+        let mut child = Command::new(env::current_exe().unwrap())
+            .args(ARGS)
+            .env(STAGE, stage)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let sent = child.stdin.take().unwrap().write_all(bytes);
+        let output = child.wait_with_output().unwrap();
+        sent.unwrap();
+        assert!(output.status.success(), "再開試験の失敗 {stage}");
+        // --exact の対象が0件でも終了値は成功になり得る。試験本体の完了を確かめる。
+        let marker = format!("improvement-resumed-{stage}");
+        assert!(
+            output
+                .stdout
+                .split(|&b| b == b'\n')
+                .any(|line| line == marker.as_bytes())
+        );
+    }
+
+    let stage = match env::var(STAGE) {
+        Err(env::VarError::NotPresent) => {
+            run("before", &interrupted());
+            let bytes = collect_after_interrupt(Report::Fixed);
+            // 合否と形式2の確定前に中断し、開始済みの記録と元の形式1だけが残る。
+            let _ = verify_unit(&bytes, true);
+            run("started", &bytes);
+            run("failed", &verified_missing(false));
+            return run("passed", &verified_missing(true));
+        }
+        Ok(stage) => stage,
+        _ => panic!("再開段階が不正"),
+    };
+    assert!(
+        env::args_os()
+            .skip(1)
+            .eq(ARGS.map(std::ffi::OsString::from))
+    );
+    let read = || {
+        let mut bytes = Vec::new();
+        std::io::stdin()
+            .take(LIMIT as u64 + 1)
+            .read_to_end(&mut bytes)
+            .unwrap();
+        assert!(!bytes.is_empty() && bytes.len() <= LIMIT);
+        bytes
+    };
+    match stage.as_str() {
+        "before" => run("after", &collect_saved(&read(), Report::Fixed)),
+        "after" => recover_saved(&read()),
+        "started" => {
+            let bytes = resend_after_interruption(&read());
+            let journal = Journal::new(&bytes);
+            journal.started.store(true, Ordering::SeqCst);
+            assert_held(pending(&bytes), |start| journal.claim(start));
+        }
+        "failed" => resume_failed(&read()),
+        "passed" => run("selected", &select_correction(&read(), 5)),
+        "selected" => run("held", &quarantine_correction(&read())),
+        "held" => recover_correction(&read()),
+        _ => panic!("再開段階が不正"),
+    }
+    println!("\nimprovement-resumed-{stage}");
+}
+
+#[test]
+fn verified_resume_keeps_the_original_revision_without_a_correction() {
+    let (review, key) = (review(), key());
+    let definitions = &[review.definition];
+    let bytes = collect_after_interrupt(Report::Fixed);
+    let saved = verify_unit(&bytes, true);
+    let passed = Verification::Passed { correction: None };
+    resume::restore_verified(
+        review,
+        definitions,
+        key,
+        deadline(),
+        passed,
+        &saved,
+        |case| {
+            assert_eq!(case.verify(review, key, |_, _| panic!()), Ok(true));
+            assert_eq!(
+                case.authorize_correction(review, key, rev(5)),
+                Err(Error::WrongRevision)
+            );
+            let zero = sample(RENAMED, 4, 0);
+            assert_eq!(
+                case.recover(review, key, zero.as_bytes())
+                    .unwrap()
+                    .unwrap()
+                    .rows,
+                [Decision::Updated]
+            );
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn verified_resume_requires_the_same_phase_decision_and_authorization() {
+    let (review, key) = (review(), key());
+    let definitions = &[review.definition];
+    let revoked = Review {
+        active: false,
+        ..review
+    };
+    let mut other = review;
+    other.scope.work_id = id(8);
+    let other_key = RequestKey {
+        request_id: id(8),
+        ..key
+    };
+    let mut other_terms = review;
+    other_terms.definition.usage_terms_id = id(8);
+    let reject = |permission, plan: &[Definition], key, due, expected, bytes: &[u8]| {
+        assert!(
+            resume::restore_verified(permission, plan, key, due, expected, bytes, |_| {
+                panic!("照合に失敗した状態を使わない")
+            })
+            .is_err()
+        );
+    };
+    let passed = Verification::Passed { correction: None };
+    for bytes in [
+        interrupted(),
+        collect_after_interrupt(Report::Fixed),
+        collect_after_interrupt(Report::Unresolved),
+    ] {
+        reject(review, definitions, key, deadline(), passed, &bytes);
+        reject(
+            review,
+            definitions,
+            key,
+            deadline(),
+            Verification::Failed,
+            &bytes,
+        );
+        resume::restore(review, definitions, key, deadline(), &bytes, |case| {
+            assert!(resume::save_verified(case, review, definitions).is_err());
+        })
+        .unwrap();
+    }
+    let pending = verified_missing(true);
+    let bytes = select_correction(&pending, 5);
+    let expected = selected(5);
+    for permission in [revoked, other, other_terms] {
+        reject(permission, definitions, key, deadline(), expected, &bytes);
+    }
+    reject(
+        review,
+        &[other_terms.definition],
+        key,
+        deadline(),
+        expected,
+        &bytes,
+    );
+    reject(review, definitions, other_key, deadline(), expected, &bytes);
+    reject(review, definitions, key, before(), expected, &bytes);
+    reject(review, definitions, key, deadline(), expected, &pending);
+    reject(
+        review,
+        definitions,
+        key,
+        deadline(),
+        passed,
+        &verified_missing(false),
+    );
+    for mismatch in [Verification::Failed, passed, selected(6)] {
+        reject(review, definitions, key, deadline(), mismatch, &bytes);
+    }
+    assert!(resume::restore(review, definitions, key, deadline(), &bytes, |_| panic!()).is_err());
+    with_verified(&bytes, expected, |case| {
+        assert_eq!(
+            resume::save_verified(case, revoked, definitions),
+            Err(resume::Error::Collection(Unresolved::Held(Hold::Revoked)))
+        );
+        assert!(resume::save_verified(case, review, &[other_terms.definition]).is_err());
+    });
+}
+
+#[test]
+fn verified_resume_checks_first_receipt_and_only_the_two_possible_hold_limits() {
+    let review = review();
+    let definitions = &[review.definition];
+    let pending = verified_missing(true);
+    let saved = select_correction(&pending, 6);
+    let original = std::str::from_utf8(&saved).unwrap();
+    assert!(original.contains(r#""received_at":"2026-12-09T12:00:00Z""#));
+    with_verified(&saved, selected(6), |_| ());
+    for (from, to, expected) in [
+        (r#""format":2"#, r#""format":1"#, selected(6)),
+        ("12:00:00Z", "13:00:00Z", selected(6)),
+        (r#""held_until":4"#, r#""held_until":5"#, selected(6)),
+        (r#""correction":6"#, r#""correction":4"#, selected(4)),
+        (RENAMED, COLUMN, selected(6)),
+    ] {
+        let changed = original.replace(from, to);
+        assert!(changed != original);
+        assert!(
+            resume::restore_verified(
+                review,
+                definitions,
+                key(),
+                deadline(),
+                expected,
+                changed.as_bytes(),
+                |_| panic!("不整合のある保存物を使わない"),
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn resumed_overdue_and_negative_answers_stay_distinct_from_a_failed_check() {
+    let (review, key) = (review(), key());
+    let definitions = &[review.definition];
+    for report in [None, Some(Report::Unresolved), Some(Report::Fixed)] {
+        let bytes = report.map_or_else(interrupted, collect_after_interrupt);
+        resume::restore(review, definitions, key, deadline(), &bytes, |case| {
+            let later = time("2026-12-10T13:00:00Z");
+            match report {
+                None => {
+                    assert_eq!(case.status(review, key, deadline()), Ok(Status::Overdue));
+                    assert_eq!(
+                        case.receive(review, key, deadline(), Report::Fixed),
+                        Err(Error::Deadline)
+                    );
+                }
+                Some(Report::Unresolved) => {
+                    assert_eq!(case.status(review, key, later), Ok(Status::Unresolved));
+                    case.receive(review, key, later, Report::Unresolved)
+                        .unwrap();
+                    assert_eq!(
+                        case.receive(review, key, later, Report::Fixed),
+                        Err(Error::ConflictingReport)
+                    );
+                }
+                Some(Report::Fixed) => assert_no_direct_verification(case),
+            }
+            assert!(resume::save(case, review, definitions).unwrap() == bytes);
+        })
+        .unwrap();
+        let intake = if report == Some(Report::Fixed) {
+            let saved = verify_unit(&bytes, false);
+            with_verified(&saved, Verification::Failed, |_| ()).1
+        } else {
+            #[derive(serde::Deserialize)]
+            struct Snapshot<'a> {
+                #[serde(borrow)]
+                intake: &'a serde_json::value::RawValue,
+            }
+            let state: Snapshot = serde_json::from_slice(&bytes).unwrap();
+            let raw = state.intake.get().as_bytes();
+            strait_intake::checkpoint::restore(review.scope, definitions, raw).unwrap()
+        };
+        assert_eq!(
+            intake.current(review.scope, review.definition.source_id),
+            Ok(Current::Held {
+                last: Some(expected(3, 5).source)
+            })
+        );
+    }
+}
+
+#[test]
+fn resume_rejects_another_source_held_at_the_same_revision() {
+    let (a, mut b) = (review(), review());
+    b.definition.source_id = id(8);
+    let definitions = &[a.definition, b.definition];
+    let mut intake = Intake::new(a.scope, definitions).unwrap();
+    let (mut source, _) = existing();
+    source
+        .recover(a, &mut intake, rev(3), sample(COLUMN, 3, 5).as_bytes())
+        .unwrap();
+
+    let mut row: Value = serde_json::from_str(&sample("observation", 4, 0)).unwrap();
+    row["rows"][0]["source_id"] = json!(b.definition.source_id);
+    row["rows"][0]["unit"] = json!("件／日");
+    let receipt = intake
+        .import(
+            b.scope,
+            &[b.definition.source_id],
+            row.to_string().as_bytes(),
+        )
+        .unwrap();
+    assert_eq!(receipt.rows, [Decision::WrongUnit]);
+    assert_eq!(
+        intake.current(b.scope, b.definition.source_id),
+        Ok(Current::Held { last: None })
+    );
+
+    let bad = sample(RENAMED, 4, 0);
+    let mut case = request_for(&mut source, &mut intake, bad.as_bytes());
+    let request = case.request(a).unwrap();
+    let bytes = resume::save(&mut case, a, definitions).unwrap();
+    assert_eq!(
+        resume::restore(b, definitions, key(), deadline(), &bytes, |_| {
+            panic!("別出典に保存した依頼を渡さない")
+        }),
+        Err(resume::Error::Invalid)
+    );
+    resume::restore(a, definitions, key(), deadline(), &bytes, |case| {
+        assert_eq!(case.request(a), Ok(request));
+    })
+    .unwrap();
+}
+
+#[test]
+fn resume_rejects_another_request_with_the_same_revision_and_inconsistent_state() {
+    let (review, key) = (review(), key());
+    let definitions = &[review.definition];
+    let bytes = collect_after_interrupt(Report::Fixed);
+    let revoked = Review {
+        active: false,
+        ..review
+    };
+    let other_work = Review {
+        scope: WorkScope {
+            work_id: id(8),
+            ..review.scope
+        },
+        ..review
+    };
+    let other_terms = Review {
+        definition: Definition {
+            usage_terms_id: id(8),
+            ..review.definition
+        },
+        ..review
+    };
+    let other_key = RequestKey {
+        request_id: id(8),
+        ..key
+    };
+    let reject = |permission, plan: &[Definition], target, due, data: &[u8]| {
+        assert!(
+            resume::restore(permission, plan, target, due, data, |_| {
+                panic!("照合前に内容を渡さない")
+            })
+            .is_err()
+        );
+    };
+    for permission in [revoked, other_work, other_terms] {
+        reject(permission, definitions, key, deadline(), &bytes);
+    }
+    reject(review, &[other_terms.definition], key, deadline(), &bytes);
+    reject(review, definitions, other_key, deadline(), &bytes);
+    reject(review, definitions, key, before(), &bytes);
+    let original = std::str::from_utf8(&bytes).unwrap();
+    for (from, to) in [
+        ("12:00:00Z", "13:00:00Z"),
+        (r#""held_until":4"#, r#""held_until":3"#),
+        (RENAMED, COLUMN),
+        (COLUMN, "unit"),
+    ] {
+        let changed = original.replace(from, to);
+        assert!(changed != original);
+        reject(review, definitions, key, deadline(), changed.as_bytes());
+    }
+    resume::restore(review, definitions, key, deadline(), &bytes, |case| {
+        assert_eq!(
+            resume::save(case, revoked, definitions),
+            Err(resume::Error::Collection(Unresolved::Held(Hold::Revoked)))
+        );
+        assert_eq!(
+            case.receive(revoked, key, before(), Report::Fixed),
+            Err(Error::Collection(Unresolved::Held(Hold::Revoked)))
+        );
+        assert!(resume::save(case, review, definitions).unwrap() == bytes);
+    })
+    .unwrap();
 }

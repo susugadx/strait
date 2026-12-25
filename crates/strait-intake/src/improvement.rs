@@ -1,4 +1,6 @@
 //! 元の仕事の出典版1件について、改善結果の回収と再取込を結び付ける。
+pub mod resume;
+
 use strait_contract::{Id, Revision, Timestamp, WorkScope};
 
 use crate::{
@@ -46,6 +48,8 @@ pub enum Error {
     ConflictingReport,
     ReportRequired,
     VerificationRequired,
+    /// 保存した依頼の追試は、開始記録を確定する resume::verify だけで行う。
+    SavedRequest,
     Collection(Unresolved),
 }
 
@@ -62,8 +66,11 @@ pub enum Started<'a> {
 
 enum Progress {
     AwaitingReport,
-    Reported(Report),
-    Verified(bool),
+    Reported(Report, Timestamp),
+    Verified {
+        passed: bool,
+        received_at: Timestamp,
+    },
     Resolved(Receipt),
 }
 
@@ -78,6 +85,7 @@ pub struct Improvement<'a> {
     fault: Fault,
     correction: Option<Revision>,
     progress: Progress,
+    saved: bool,
 }
 
 fn needs_correction(series: &crate::Series, revision: Revision) -> bool {
@@ -86,6 +94,38 @@ fn needs_correction(series: &crate::Series, revision: Revision) -> bool {
             .versions
             .get(&revision)
             .is_some_and(|entry| !matches!(entry.observation, Observation::Measured { .. }))
+}
+
+fn can_correct(series: &crate::Series, original: Revision, correction: Revision) -> bool {
+    needs_correction(series, original)
+        && i32::from(correction) > i32::from(original)
+        && !series.is_late(correction)
+        && !series.versions.contains_key(&correction)
+}
+
+fn check_id(scope: WorkScope, definition: Definition, key: RequestKey) -> Result<(), Error> {
+    if [
+        scope.business_id,
+        scope.work_id,
+        definition.source_id,
+        definition.subject_id,
+        definition.usage_terms_id,
+    ]
+    .contains(&key.request_id)
+    {
+        return Err(Error::CorrelationId);
+    }
+    Ok(())
+}
+
+fn check_revision(series: &crate::Series, revision: Revision) -> Result<(), Error> {
+    if series.is_late(revision) {
+        return Err(Unresolved::Quarantined(Fault::NotCurrent).into());
+    }
+    if i32::from(revision) == i32::MAX && needs_correction(series, revision) {
+        return Err(Error::WrongRevision);
+    }
+    Ok(())
 }
 
 impl<'a> Improvement<'a> {
@@ -106,25 +146,10 @@ impl<'a> Improvement<'a> {
         if due(now, deadline) {
             return Err(Error::Deadline);
         }
-        if [
-            scope.business_id,
-            scope.work_id,
-            definition.source_id,
-            definition.subject_id,
-            definition.usage_terms_id,
-        ]
-        .contains(&key.request_id)
-        {
-            return Err(Error::CorrelationId);
-        }
+        check_id(scope, definition, key)?;
         check_input(scope, definition, key.revision, bytes)?;
         let series = source.checked_series(review, intake)?;
-        if series.is_late(key.revision) {
-            return Err(Unresolved::Quarantined(Fault::NotCurrent).into());
-        }
-        if i32::from(key.revision) == i32::MAX && needs_correction(series, key.revision) {
-            return Err(Error::WrongRevision);
-        }
+        check_revision(series, key.revision)?;
         let fault = match source.recover(review, intake, key.revision, bytes) {
             Ok(receipt) => return Ok(Started::Recovered(receipt)),
             Err(Unresolved::Quarantined(fault)) => fault,
@@ -140,6 +165,7 @@ impl<'a> Improvement<'a> {
             fault,
             correction: None,
             progress: Progress::AwaitingReport,
+            saved: false,
         }))
     }
 
@@ -157,11 +183,10 @@ impl<'a> Improvement<'a> {
         Ok(match self.progress {
             Progress::AwaitingReport if due(now, self.deadline) => Status::Overdue,
             Progress::AwaitingReport => Status::AwaitingReport,
-            Progress::Reported(Report::Fixed) => Status::AwaitingVerification,
-            Progress::Verified(true) => Status::AwaitingRecovery,
-            Progress::Reported(Report::Unresolved) | Progress::Verified(false) => {
-                Status::Unresolved
-            }
+            Progress::Reported(Report::Fixed, _) => Status::AwaitingVerification,
+            Progress::Verified { passed: true, .. } => Status::AwaitingRecovery,
+            Progress::Reported(Report::Unresolved, _)
+            | Progress::Verified { passed: false, .. } => Status::Unresolved,
             Progress::Resolved(_) => Status::Resolved,
         })
     }
@@ -180,11 +205,11 @@ impl<'a> Improvement<'a> {
                 if due(now, self.deadline) {
                     return Err(Error::Deadline);
                 }
-                self.progress = Progress::Reported(report);
+                self.progress = Progress::Reported(report, now);
                 return Ok(());
             }
-            Progress::Reported(saved) => saved,
-            Progress::Verified(_) | Progress::Resolved(_) => Report::Fixed,
+            Progress::Reported(saved, _) => saved,
+            Progress::Verified { .. } | Progress::Resolved(_) => Report::Fixed,
         };
         if saved != report {
             return Err(Error::ConflictingReport);
@@ -192,7 +217,7 @@ impl<'a> Improvement<'a> {
         Ok(())
     }
 
-    /// 信頼側の追試。一時設定で試し、追試全体が成功したときだけ元の設定を更新する。
+    /// 未保存の依頼の追試、または確定結果の照会。保存した依頼の追試は resume::verify を使う。
     pub fn verify(
         &mut self,
         review: Review,
@@ -201,19 +226,33 @@ impl<'a> Improvement<'a> {
     ) -> Result<bool, Error> {
         self.check(review, key)?;
         match self.progress {
-            Progress::Reported(Report::Fixed) => {
-                review.check_quota()?;
-                review.check_meaning()?;
-                let passed = self.source.verify_change(review, check_fix);
-                self.progress = Progress::Verified(passed);
-                Ok(passed)
+            Progress::Reported(Report::Fixed, received_at) => {
+                check_verification(review)?;
+                if self.saved {
+                    return Err(Error::SavedRequest);
+                }
+                Ok(self.run_verification(review, received_at, check_fix))
             }
-            Progress::Verified(passed) => Ok(passed),
+            Progress::Verified { passed, .. } => Ok(passed),
             Progress::Resolved(_) => Ok(true),
-            Progress::AwaitingReport | Progress::Reported(Report::Unresolved) => {
+            Progress::AwaitingReport | Progress::Reported(Report::Unresolved, _) => {
                 Err(Error::ReportRequired)
             }
         }
+    }
+
+    fn run_verification(
+        &mut self,
+        review: Review,
+        received_at: Timestamp,
+        check_fix: impl FnOnce(RenameTrial<'_>, Review) -> bool,
+    ) -> bool {
+        let passed = self.source.verify_change(review, check_fix);
+        self.progress = Progress::Verified {
+            passed,
+            received_at,
+        };
+        passed
     }
 
     /// 初回の応答を失ったときの照会。見直し対象を再登録せず、当時の判定を返す。
@@ -240,17 +279,13 @@ impl<'a> Improvement<'a> {
                 Err(Error::WrongRevision)
             };
         }
-        if !matches!(self.progress, Progress::Verified(true)) {
+        if !matches!(self.progress, Progress::Verified { passed: true, .. }) {
             return Err(Error::VerificationRequired);
         }
         review.check_quota()?;
         review.check_meaning()?;
         let series = &self.intake.series[&self.definition.source_id];
-        if !needs_correction(series, key.revision)
-            || i32::from(revision) <= i32::from(key.revision)
-            || series.is_late(revision)
-            || series.versions.contains_key(&revision)
-        {
+        if !can_correct(series, key.revision, revision) {
             return Err(Error::WrongRevision);
         }
         self.correction = Some(revision);
@@ -276,7 +311,7 @@ impl<'a> Improvement<'a> {
                 self.source.confirm_replay(review, self.intake, bytes)?;
                 Ok(None)
             }
-            Progress::Verified(true) => {
+            Progress::Verified { passed: true, .. } => {
                 let receipt = self.source.recover(review, self.intake, revision, bytes)?;
                 self.progress = Progress::Resolved(receipt);
                 self.receipt(review, key)
@@ -292,6 +327,11 @@ impl<'a> Improvement<'a> {
         }
         Ok(())
     }
+}
+
+fn check_verification(review: Review) -> Result<(), Unresolved> {
+    review.check_quota()?;
+    review.check_meaning()
 }
 
 fn due(now: Timestamp, deadline: Timestamp) -> bool {

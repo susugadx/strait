@@ -2,8 +2,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::de::{Deserializer, Error as _, MapAccess, Visitor};
+use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
-use strait_contract::{Revision, WorkScope};
+use strait_contract::{Finality, Revision, SourceRef, Timestamp, WorkScope};
 
 use crate::{Current, Decision, Definition, Entry, Error, Intake, Observation, Receipt, file};
 
@@ -132,6 +133,85 @@ pub struct Source {
     definition: Definition,
     active: Setting,
     previous: Option<Setting>,
+}
+
+// 改善依頼の内部保存用。試料の原文や試験時の許可は引き継がない。
+#[derive(Serialize, Deserialize)]
+pub(super) struct SavedSource {
+    active: SavedSetting,
+    previous: Option<SavedSetting>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SavedSetting {
+    column: String,
+    source: SourceRef,
+    #[serde(deserialize_with = "crate::file::acquired_at")]
+    acquired_at: Timestamp,
+    value: u64,
+    finality: Finality,
+}
+
+impl SavedSetting {
+    fn capture(setting: &Setting) -> Option<Self> {
+        let tested = setting.tested;
+        let Observation::Measured { value, finality } = tested.observation else {
+            return None;
+        };
+        Some(Self {
+            column: setting.column.clone(),
+            source: tested.source,
+            acquired_at: tested.acquired_at,
+            value,
+            finality,
+        })
+    }
+
+    fn load(self, definition: Definition) -> Option<Setting> {
+        if self.source.source_id != definition.source_id || !valid_column(&self.column) {
+            return None;
+        }
+        Some(Setting {
+            column: self.column,
+            tested: Entry {
+                source: self.source,
+                acquired_at: self.acquired_at,
+                observation: Observation::Measured {
+                    value: self.value,
+                    finality: self.finality,
+                },
+            },
+        })
+    }
+}
+
+impl SavedSource {
+    pub(super) fn capture(source: &Source) -> Option<Self> {
+        Some(Self {
+            active: SavedSetting::capture(&source.active)?,
+            previous: match &source.previous {
+                Some(setting) => Some(SavedSetting::capture(setting)?),
+                None => None,
+            },
+        })
+    }
+
+    pub(super) fn load(self, scope: WorkScope, definition: Definition) -> Option<Source> {
+        let active = self.active.load(definition)?;
+        let previous = match self.previous {
+            Some(setting) if setting.column == active.column => return None,
+            Some(setting) => Some(setting.load(definition)?),
+            None => None,
+        };
+        let source = Source {
+            scope,
+            definition,
+            active,
+            previous,
+        };
+        source.check_tested(source.active.tested).ok()?;
+        Some(source)
+    }
 }
 
 /// 追試中に一度だけ新旧の列を照合できる。設定本体の置き換えは許さない。
@@ -432,7 +512,7 @@ impl Review {
 
     fn inspect(self, column: &str, row: &RawValue) -> Result<Entry, Unresolved> {
         self.check_meaning()?;
-        if column.trim().is_empty() || RESERVED.contains(&column) || column == "observation" {
+        if !valid_column(column) {
             return Err(Quarantined(Fault::Column));
         }
         let fields = (&mut serde_json::Deserializer::from_str(row.get()))
@@ -461,6 +541,10 @@ fn reject(error: Error) -> Unresolved {
 }
 
 const RESERVED: [&str; 4] = ["source_id", "revision", "acquired_at", "unit"];
+
+fn valid_column(column: &str) -> bool {
+    !column.trim().is_empty() && !RESERVED.contains(&column) && column != "observation"
+}
 
 // 変換対象は明示された列名だけ。値は重複キーを失わず既存の取込検査へ渡す。
 struct Columns<'a>(&'a str);
