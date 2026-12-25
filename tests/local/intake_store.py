@@ -1,10 +1,8 @@
 """通常移行後の使い捨て DB で明細取込の受付とチェックポイントを照合する。"""
 
 import json
-import os
 import sys
 from pathlib import Path
-from unittest.mock import patch
 
 from lab import OTHER, SCOPE, empty_cluster, uid
 
@@ -211,8 +209,7 @@ def lifecycle(lab):
 
 
 def concurrent(lab):
-    env = {**lab.pg, "PGDATA": lab.pg["PGHOST"] + "/cluster"}
-    with patch.dict(os.environ, env, clear=True), connection() as first, connection() as second:
+    with connection(lab) as first, connection(lab) as second:
         for client in (first, second):
             client.expect("SET SESSION AUTHORIZATION strait_local; SELECT session_user", "strait_local")
 

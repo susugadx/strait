@@ -3,11 +3,9 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import json
-import os
 from pathlib import Path
 import sys
 import time
-from unittest.mock import patch
 from uuid import UUID
 
 from client import McpClient, tool_response
@@ -189,9 +187,8 @@ def revoke_save(lab, key):
 
 def race_revision(lab, client, arguments):
     request = {**arguments, "operation": "save_draft"}
-    env = {**lab.pg, "PGDATA": lab.pg["PGHOST"] + "/cluster"}
     # 両入口が照合を終えて INSERT を待つまで、隔離 DB で改訂の書き込みだけを止める。
-    with patch.dict(os.environ, env, clear=True), db_connection() as owner, ThreadPoolExecutor(2) as pool:
+    with db_connection(lab) as owner, ThreadPoolExecutor(2) as pool:
         owner.expect("BEGIN; LOCK TABLE strait.artifact_revisions IN SHARE MODE; SELECT 1", "1")
         try:
             web = pool.submit(lab.post, "work", request)
@@ -366,6 +363,6 @@ if __name__ == "__main__":
         with laboratory(sys.argv[1]) as instance:
             workflow(instance, selected_purpose)
             keys = instance.sql("SELECT issuance FROM strait_lab.mcp_issuances").splitlines()
-            log = Path(instance.pg["PGHOST"], "postgres.log").read_bytes().lower()
+            log = (instance.directory / "postgres.log").read_bytes().lower()
             assert set(keys) == instance.issued
             assert keys and log and not any(key.encode("ascii") in log for key in keys)

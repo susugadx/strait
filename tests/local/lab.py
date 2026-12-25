@@ -1,14 +1,22 @@
 """架空例専用の隔離クラスタと HTTP 入口。リポジトリのルートから実行する。"""
 import json
 import os
+import sys
 from contextlib import contextmanager
 from pathlib import Path
 from secrets import token_hex
-from select import select
 from subprocess import PIPE, CalledProcessError, Popen, TimeoutExpired, run
 from tempfile import TemporaryDirectory
 from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener
+
+from pipe_lines import read_line
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "db/tests"))
+try:
+    from access_concurrency import psql_dialog
+finally:
+    sys.path.pop(0)
 
 
 def fixture(name):
@@ -47,16 +55,43 @@ class ComparisonDenied(Exception):
 
 
 class Lab:
-    def __init__(self, directory, binaries):
+    def __init__(self, directory, binaries, *, windows=None):
         self.path = Path(binaries).resolve()
-        self.pg = {"PATH": os.environ["PATH"], "PGHOST": directory, "PGPORT": "5432",
-                   "PGDATABASE": "strait_lab", "PGUSER": "strait_lab_owner",
-                   "PGCLIENTENCODING": "UTF8", "LC_ALL": "C"}
-        self.scope = {"STRAIT_SOCKET": directory, "STRAIT_BUSINESS_ID": SCOPE["business_id"],
+        self.directory = Path(directory)
+        self.data = self.directory / "cluster"
+        self.windows = windows
+        if windows is None:
+            if os.name == "nt":
+                raise RuntimeError("Windows では専用の一時クラスタが必要です")
+            self.pg = {"PATH": os.environ["PATH"], "PGHOST": str(directory), "PGPORT": "5432",
+                       "PGDATABASE": "strait_lab", "PGUSER": "strait_lab_owner",
+                       "PGCLIENTENCODING": "UTF8", "LC_ALL": "C"}
+            connection = {"STRAIT_SOCKET": str(directory)}
+        else:
+            if self.directory != windows.directory:
+                raise RuntimeError("別の一時クラスタは使用できません")
+            self.pg = windows.client()
+            connection = windows.application()
+        self.scope = {**connection, "STRAIT_BUSINESS_ID": SCOPE["business_id"],
                       "STRAIT_WORK_ID": SCOPE["work_id"]}
         self.mcp_env = {**self.scope, "STRAIT_MCP_ACTOR": uid(27)}
 
+    def clone(self):
+        """同じ隔離 DB に、別の業務目的を指定できる新しい入口を作る。"""
+        return Lab(self.directory, self.path, windows=self.windows)
+
+    def psql_session(self, *variables):
+        """ロックを保持しながら別の接続と待ち合わせる管理用 psql。"""
+        if self.windows is not None:
+            if self.data != self.windows.data or self.pg != self.windows.client():
+                raise RuntimeError("一時クラスタの接続先が変わりました")
+            return self.windows.session(psql_dialog, *variables)
+        options = [arg for value in variables for arg in ("-v", value)]
+        return psql_dialog(["psql", "-XwqAt", "-v", "ON_ERROR_STOP=1", *options], self.pg)
+
     def sql(self, command, *args, reject=False):
+        if self.windows is not None:
+            return self.windows.sql(command, *args, reject=reject)
         result = run(["psql", "-XwqAt", "-v", "ON_ERROR_STOP=1", *args], env=self.pg,
                      input=command, encoding="utf-8", stdout=PIPE, stderr=PIPE if reject or "VERBOSITY=sqlstate" in args else None,
                      check=not reject)
@@ -106,9 +141,7 @@ class Lab:
         env = {**self.scope, "STRAIT_WEB_ACTOR": uid(26), "STRAIT_WEB_TOKEN": self.token}
         with Popen([self.path / "strait-local"], env=env, stdout=PIPE, text=True) as proc:
             try:
-                if not select([proc.stdout], [], [], 15)[0]:
-                    raise TimeoutError("HTTP 起動待ち")
-                self.url = proc.stdout.readline().strip()
+                self.url = read_line(proc.stdout, 15, "HTTP 起動待ち")
                 if not self.url.startswith("http://127.0.0.1:"):
                     raise RuntimeError("ローカル入口が起動しなかった")
                 yield self
@@ -135,6 +168,12 @@ class Lab:
 
 @contextmanager
 def empty_cluster(binaries, *, track_commits=False):
+    if os.name == "nt":
+        from windows_cluster import windows_cluster
+
+        with windows_cluster(track_commits) as cluster:
+            yield Lab(cluster.directory, binaries, windows=cluster)
+        return
     with TemporaryDirectory(prefix="strait-local-", dir="/tmp") as directory:
         lab = Lab(directory, binaries)
         data = directory + "/cluster"

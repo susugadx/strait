@@ -9,7 +9,7 @@ from intake import COST, INVALID, RECEPTIONS, receipt, request, row
 from lab import empty_cluster, laboratory
 from published import (McpClient, check_publication, check_waiting, enable_publication,
                        prepare, read_report)
-from recovery import connection, permissions as common_permissions, reconcile
+from recovery import archive_command, permissions as common_permissions, reconcile
 from sales import DENIED, result
 from unit_cost import calculated, measured
 
@@ -24,7 +24,7 @@ def permissions(lab):
 
 
 def restore(lab, archive, backed_up, current):
-    command = ["pg_restore", *connection(lab), "--single-transaction"]
+    command = archive_command(lab, "pg_restore")
     lab.sql("CREATE ROLE strait_app NOLOGIN NOINHERIT; CREATE ROLE strait_local NOLOGIN NOINHERIT;")
     run(command, env=lab.pg, input=archive, check=True, stdout=PIPE, stderr=PIPE)
     assert lab.sql("SELECT rolcanlogin FROM pg_roles WHERE rolname='strait_local'") == "f"
@@ -77,7 +77,7 @@ def exercise(binaries):
         backed_up = permissions(source)
         publication, = backed_up["publication"]
         assert backed_up["intake"] == [{**publication, "history_only": False}]
-        dump = ["pg_dump", *connection(source), "--format=custom"]
+        dump = archive_command(source, "pg_dump")
         archive = run(dump, env=source.pg, check=True, stdout=PIPE, stderr=PIPE).stdout
         source.sql("DELETE FROM strait_lab.publication_grants")
         current = permissions(source)

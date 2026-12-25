@@ -6,7 +6,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "local"))
 from actions import allow_actions
 from folio import configure, correct
-from lab import Lab, SCOPE, laboratory, packet
+from lab import SCOPE, laboratory, packet
 from unit_cost import add_run, measured
 
 
@@ -21,7 +21,7 @@ def _check_purpose(purpose):
 def select_work(lab, purpose):
     """接続先だけを共有し、目的を明示した新しい入口を用意する。"""
     _check_purpose(purpose)
-    selected = Lab(lab.pg["PGHOST"], lab.path)
+    selected = lab.clone()
     selected.scope["STRAIT_PURPOSE"] = purpose
     selected.mcp_env["STRAIT_PURPOSE"] = purpose
     return selected

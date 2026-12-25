@@ -1,9 +1,7 @@
 """隔離 DB だけで、受付と資料組の同時確定を検査する。"""
 
 import json
-import os
 from pathlib import Path
-from unittest.mock import patch
 
 from folio import configure
 from intake_store import (ACCEPTED, ANOTHER_WEB, BUSINESS, MCP, OTHER_WORK, PURPOSE,
@@ -137,8 +135,7 @@ def lifecycle(lab):
 
 
 def first_grant(lab):
-    env = {**lab.pg, "PGDATA": lab.pg["PGHOST"] + "/cluster"}
-    with patch.dict(os.environ, env, clear=True), connection() as service, connection() as owner:
+    with connection(lab) as service, connection(lab) as owner:
         # 受領だけで開始した取引に、後から発行義務を追加しない。
         service.expect(f"SET SESSION AUTHORIZATION strait_local; {TX} {access()}", "t")
         service.send(begin(uid(901)))
@@ -172,8 +169,7 @@ def first_grant(lab):
 
 
 def revocation(lab):
-    env = {**lab.pg, "PGDATA": lab.pg["PGHOST"] + "/cluster"}
-    with patch.dict(os.environ, env, clear=True), connection() as service, connection() as owner:
+    with connection(lab) as service, connection(lab) as owner:
         service.expect(f"SET SESSION AUTHORIZATION strait_local; {TX} {access()}", "t")
         service.expect(READY, "t")
         owner.send(REVOKE + " RETURNING 1")

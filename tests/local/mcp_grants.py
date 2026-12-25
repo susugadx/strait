@@ -1,8 +1,6 @@
 """接続別の MCP 許可を、使い捨て DB と専用の実行ロールで確かめる。"""
-import os
 import sys
 from pathlib import Path
-from unittest.mock import patch
 from uuid import UUID
 
 from folio import configure
@@ -197,8 +195,7 @@ def concurrent(lab):
     writer = issue(lab, save=True)
     number = issuance_no(lab, writer)
     revoke = f"UPDATE strait_lab.mcp_issuances SET can_save=false WHERE issuance_no={number} RETURNING 1"
-    env = {**lab.pg, "PGDATA": lab.pg["PGHOST"] + "/cluster"}
-    with patch.dict(os.environ, env, clear=True), connection() as owner, connection() as service:
+    with connection(lab) as owner, connection(lab) as service:
         # 両方で試験用のクラスタと DB を照合してから、業務側の権限を落とす。
         service.expect(f"SET SESSION AUTHORIZATION strait_local; {TX}"
                        " SELECT session_user='strait_local' AND current_user='strait_app'", "t")
@@ -238,7 +235,7 @@ if __name__ == "__main__":
         lifecycle(instance)
         concurrent(instance)
         issued = instance.sql("SELECT issuance FROM strait_lab.mcp_issuances").splitlines()
-        log = Path(instance.pg["PGHOST"], "postgres.log").read_bytes().lower()
+        log = (instance.directory / "postgres.log").read_bytes().lower()
         assert issued and log and not any(key.encode("ascii") in log for key in issued)
         print("PASS: 発行した全 UUID が試験用 DB のログにない")
         for table in ("strait_lab.contact_events", "strait.implementations", "strait_jobs.outbox"):

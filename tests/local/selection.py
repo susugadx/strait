@@ -3,7 +3,6 @@
 from contextlib import closing, contextmanager
 from http.client import HTTPConnection
 import json
-import os
 from pathlib import Path
 import sys
 from unittest.mock import patch
@@ -254,17 +253,16 @@ def reopen(lab, chosen, matching):
 
 def concurrent_finish(lab, candidate_id):
     # 同時に開始するだけでなく、後の接続の更新が前の取引を実際に待つことを確かめる。
-    with patch.dict(os.environ, {**lab.pg, "PGDATA": str(Path(lab.pg["PGHOST"]) / "cluster")}, clear=True):
-        with connection() as first, connection() as second:
-            for client in (first, second):
-                client.send(begin())
-                assert [client.receive(), client.receive()] == ["t", "t"]
-            first.expect(finish(candidate_id), "t")
-            second.send(finish(candidate_id))
-            first.wait_for_blocked(second)
-            first.expect("COMMIT; SELECT 1", "1")
-            assert second.receive() == "f"
-            second.expect("COMMIT; SELECT 1", "1")
+    with connection(lab) as first, connection(lab) as second:
+        for client in (first, second):
+            client.send(begin())
+            assert [client.receive(), client.receive()] == ["t", "t"]
+        first.expect(finish(candidate_id), "t")
+        second.send(finish(candidate_id))
+        first.wait_for_blocked(second)
+        first.expect("COMMIT; SELECT 1", "1")
+        assert second.receive() == "f"
+        second.expect("COMMIT; SELECT 1", "1")
     assert query(lab, pending()) == ["[]"]
     print("PASS: 完了は別の2接続で実際に競合し、受付は1件だけ")
 
@@ -280,21 +278,20 @@ def concurrent_revoke(lab, latest):
             WHERE (actor_id,business_id,work_id,source_id,source_revision)
                 = ('{WEB}','{BUSINESS}','{WORK}','{source}',{revision}) RETURNING true
         """
-        with patch.dict(os.environ, {**lab.pg, "PGDATA": str(Path(lab.pg["PGHOST"]) / "cluster")}, clear=True):
-            with connection() as owner, connection() as reviewer:
-                owner.expect("BEGIN; SELECT 1", "1")
-                reviewer.send(begin())
-                assert [reviewer.receive(), reviewer.receive()] == ["t", "t"]
-                operations = [(owner, revoke), (reviewer, finish(candidate_id, batch))]
-                if not revoke_first:
-                    operations.reverse()
-                (first, start), (second, wait) = operations
-                first.expect(start, "t")
-                second.send(wait)
-                first.wait_for_blocked(second)
-                first.expect("COMMIT; SELECT 1", "1")
-                assert second.receive() == ("f" if revoke_first else "t")
-                second.expect("COMMIT; SELECT 1", "1")
+        with connection(lab) as owner, connection(lab) as reviewer:
+            owner.expect("BEGIN; SELECT 1", "1")
+            reviewer.send(begin())
+            assert [reviewer.receive(), reviewer.receive()] == ["t", "t"]
+            operations = [(owner, revoke), (reviewer, finish(candidate_id, batch))]
+            if not revoke_first:
+                operations.reverse()
+            (first, start), (second, wait) = operations
+            first.expect(start, "t")
+            second.send(wait)
+            first.wait_for_blocked(second)
+            first.expect("COMMIT; SELECT 1", "1")
+            assert second.receive() == ("f" if revoke_first else "t")
+            second.expect("COMMIT; SELECT 1", "1")
 
         finished = lab.sql(f"SELECT finished FROM strait_lab.selection_items WHERE batch_id='{batch}';")
         assert finished == ("f" if revoke_first else "t")

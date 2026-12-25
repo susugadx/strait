@@ -2,7 +2,6 @@
 
 from contextlib import contextmanager
 import json
-from pathlib import Path
 import sys
 from uuid import UUID
 
@@ -238,7 +237,7 @@ def recording_workflow(lab):
     assert operations == "record_contact|4\nsave_draft|2"
     assert lab.sql("SELECT count(*) FROM strait_jobs.outbox") == "0"
     assert lab.sql("SELECT count(*) FROM strait.implementations") == "0"
-    log = Path(lab.pg["PGHOST"], "postgres.log").read_bytes().lower()
+    log = (lab.directory / "postgres.log").read_bytes().lower()
     assert log and not any(secret.encode("ascii") in log for secret in lab.issued)
     print("PASS: 再起動した HTTP の履歴と操作予約を照合、外部ジョブと施策の実施は0件")
 
