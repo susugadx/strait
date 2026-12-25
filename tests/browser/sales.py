@@ -77,3 +77,6 @@ if __name__ == "__main__":
         raise RuntimeError("assert を有効にして実行してください")
     with laboratory(sys.argv[1]) as lab:
         exercise(lab)
+    # 通常の営業・MCP の試験を終えてから、別の仕事と許可で手動確認を試す。
+    from selection_web import run_selection
+    run_selection(sys.argv[1])

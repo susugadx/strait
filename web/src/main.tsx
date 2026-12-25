@@ -7,6 +7,7 @@ import { SheetWorkspace } from './sheet-workspace.tsx';
 import { ReadDenied } from './read-access.ts';
 import { readIdeas } from './ideas.ts';
 import { IdeaWorkspace } from './idea-workspace.tsx';
+import { SelectionDesk } from './selection-desk.tsx';
 import './styles.css';
 
 const titles = { acquisition: '自社集客', client_operations: '顧客運用', sales: '営業先の比較', exploration: '事業案の比較' };
@@ -33,9 +34,10 @@ function Desk({ token }: { token: string }) {
     // 端末のオフライン通知にかかわらず、ローカルの閲覧許可を再確認する。
     networkMode: 'always',
     queryFn: async ({ signal }) => {
-      const { scope, researchDemo } = await readContext(token, signal);
+      const { scope, researchDemo, selectionDemo } = await readContext(token, signal);
       if (scope.purpose === 'exploration') return { ideas: await readIdeas(token, scope, signal) };
       if (scope.purpose !== 'sales') return { sheet: await readWork(token, scope, signal) };
+      if (selectionDemo) return { selection: scope };
       const [work, contacts] = await Promise.all([
         readWork(token, scope, signal),
         readContacts(token, scope, signal),
@@ -45,7 +47,7 @@ function Desk({ token }: { token: string }) {
   });
 
   const purpose = query.isError ? undefined : query.data?.ideas?.scope.purpose
-    ?? query.data?.sheet?.scope.purpose ?? query.data?.work?.scope.purpose;
+    ?? query.data?.sheet?.scope.purpose ?? query.data?.work?.scope.purpose ?? query.data?.selection?.purpose;
   const denied = query.error instanceof ApiError && query.error.code === 'denied';
   if (denied) return <DeniedWork />;
   if (query.isError && !query.data) {
@@ -58,7 +60,12 @@ function Desk({ token }: { token: string }) {
     return <Shell title="仕事を開く"><div className="state-panel" role="status">仕事を読み込んでいます…</div></Shell>;
   }
 
-  const { work, contacts, sheet, ideas } = query.data;
+  const { work, contacts, sheet, ideas, selection } = query.data;
+  if (selection) {
+    return <OpenWork key={`selection/${selection.business_id}/${selection.work_id}`} purpose={purpose}>
+      <SelectionDesk token={token} scope={selection} />
+    </OpenWork>;
+  }
   const scope = (ideas ?? sheet ?? work).scope;
   const key = `${scope.business_id}/${scope.purpose}/${scope.work_id}`;
   const activity = query.isFetching ? 'refreshing' : query.isError ? 'unavailable' : undefined;
