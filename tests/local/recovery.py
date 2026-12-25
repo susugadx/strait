@@ -248,7 +248,13 @@ def finish(lab, job, state):
 
 
 def check_jobs(lab, jobs):
-    assert lab.sql("SELECT count(*) FROM strait_jobs.outbox") == "3"
+    # SQL 単独の3件には Web の受付資料がない。実行 ID も照合して取り違えを防ぐ。
+    assert lab.sql("SELECT count(*) FROM strait_jobs.outbox") == "6"
+    assert lab.sql("""
+        SELECT o.run_id FROM strait_jobs.outbox o
+        LEFT JOIN strait_lab.research_inputs i USING (run_id)
+        WHERE i.run_id IS NULL ORDER BY o.run_id;
+    """).splitlines() == sorted(jobs.values())
     for state, job in jobs.items():
         assert lab.sql("SELECT state FROM strait_jobs.outbox WHERE run_id=:'id';", "-v", "id=" + job) == state
         if state == "pending":
@@ -423,6 +429,11 @@ def restore(lab, archive, current):
 
 
 def exercise(binaries):
+    # 共通の復元関数だけを利用する他の演習にはワーカー試験を読み込まない。
+    import recovery_worker
+    from research import RESEARCH
+    from resume import revoke
+
     with laboratory(binaries) as source:
         dump = ["pg_dump", *connection(source), "--format=custom"]
         sales_case = prepare_work(source, SAVE)
@@ -440,28 +451,37 @@ def exercise(binaries):
         observations = outcome_receipts(source)
         assert len(observations) == 2
         jobs = prepare_jobs(source)
+        web_grant, runs, before = recovery_worker.prepare(source, finish)
         previous = grant_reader(source)
         sales = sales_case[1]
         assert read_mcp(source, SCOPE, REISSUED) == sales
         point = source.sql("SELECT clock_timestamp() AT TIME ZONE 'UTC'")
         archive = run(dump, env=source.pg, check=True, stdout=PIPE, stderr=PIPE).stdout
         intake_recovery.reissue(source, intake)
+        revoke(source, "worker", RESEARCH)
         contact, current = after_dump(source, sales, previous)
         assert len(current["intake"]) == 1
+        assert any(row["grant_id"] == web_grant for row in current["work"])
+        revoke(source, "web", RESEARCH)
         source.sql("DELETE FROM strait_lab.intake_grants")
         revoked = permissions(source)
-        assert revoked == {**current, "intake": []}
+        remaining = [row for row in current["work"] if row["grant_id"] != web_grant]
+        assert revoked == {**current, "work": remaining, "intake": []}
 
-    # 同じダンプを使い、撤回後に再発行した時点と全件撤回した時点を別々に検証する。
+    # 後の時点では Web の追加調査と明細取込も撤回済み。復元先ごとに独立に再発行する。
     start = monotonic()
     with empty_cluster(binaries) as target:
         restore(target, archive, revoked)
+        recovery_worker.revoked_web(target, runs, before, revoked["last_work"])
+        print("PASS: Web の追加調査を撤回し、再発行後も旧受付を拒否、新規1件だけを確定")
         intake_recovery.resume(target, intake, revoked["last_intake"])
         print("PASS: 取込許可の全件撤回を反映し、採番上限を保って再開")
 
     with empty_cluster(binaries) as target:
         restore(target, archive, current)
         print("PASS: 復元不能な入力を拒否、現行許可の照合までログイン不可")
+        recovery_worker.resume(target, runs, before, current["last_work"])
+        print("PASS: HTTP 再送とワーカー再許可で未処理1件だけを確定、再起動・結果不明・完了の再実行なし")
         assert read_mcp(target, SCOPE, REISSUED) == DENIED
         with target.http():
             assert target.post("contact", LIST)["result"]["events"] == []
