@@ -20,8 +20,8 @@ use std::{
 };
 use strait_policy::Entry;
 use strait_server::{
-    execute_work, web_action, web_contacts, web_context, web_file_report, web_intake, web_outcome,
-    web_receipt,
+    execute_work, web_action, web_api_allowed, web_contacts, web_context, web_file_report,
+    web_intake, web_outcome, web_receipt, web_selection,
 };
 use tokio::net::TcpListener;
 
@@ -48,6 +48,7 @@ async fn local_only(State(access): State<Arc<Access>>, req: Request, next: Next)
         && req.uri().query().is_none()
         && (static_file
             || (req.method() == Method::POST
+                && web_api_allowed(req.uri().path())
                 && exact(headers, "authorization", &access.authorization)
                 && exact(headers, "content-type", "application/json")));
     let mut reply = if trusted {
@@ -185,6 +186,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         return Json(serde_json::json!({"status":"error","code":"invalid_input"}));
                     }
                     Json(web_context().await)
+                });
+                route.post("/selection", async |body: Bytes| {
+                    Json(web_selection(&body).await)
                 });
                 route.post("/work", async |body: Bytes| {
                     Json(execute_work(Entry::Web, &body).await)

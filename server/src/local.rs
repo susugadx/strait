@@ -247,10 +247,40 @@ async fn contacts(entry: Entry, input: &[u8]) -> serde_json::Value {
         .unwrap_or_else(|code| serde_json::json!(Response::Error { code }))
 }
 
+fn research_demo() -> bool {
+    env::var_os("STRAIT_WEB_RESEARCH_DEMO").as_deref() == Some("1".as_ref())
+}
+
+pub(super) fn selection_demo() -> Result<bool, ErrorCode> {
+    let enabled = env::var_os("STRAIT_WEB_SELECTION_DEMO").as_deref() == Some("1".as_ref());
+    if enabled && research_demo() {
+        return Err(ErrorCode::Denied);
+    }
+    Ok(enabled)
+}
+
+/// 手動確認の起動中は、通常の読取や追加調査を含む他の業務 API を閉じる。
+pub fn web_api_allowed(path: &str) -> bool {
+    match selection_demo() {
+        Ok(true) => matches!(path, "/api/context" | "/api/selection"),
+        Ok(false) => path != "/api/selection",
+        Err(_) => false,
+    }
+}
+
 pub async fn web_context() -> serde_json::Value {
     let call = async {
         let ctx = Context::load(Entry::Web)?;
+        let selection = selection_demo()?;
+        if selection && ctx.scope.purpose != Purpose::Sales {
+            return Err(ErrorCode::Denied);
+        }
         let mut client = connect().await?;
+        if selection {
+            let tx = crate::access::begin_research(&mut client, &ctx).await?;
+            tx.commit().await.map_err(|_| ErrorCode::Unavailable)?;
+            return Ok(serde_json::json!({"scope":ctx.scope,"selection_demo":true}));
+        }
         let tx = client
             .transaction()
             .await
@@ -262,9 +292,7 @@ pub async fn web_context() -> serde_json::Value {
         }
         let mut context = serde_json::json!({"scope":ctx.scope});
         // 専用デモの表示指定。閲覧や調査の許可は各操作で改めて確認する。
-        if ctx.scope.purpose == Purpose::Sales
-            && env::var_os("STRAIT_WEB_RESEARCH_DEMO").as_deref() == Some("1".as_ref())
-        {
+        if ctx.scope.purpose == Purpose::Sales && research_demo() {
             context["research_demo"] = serde_json::Value::Bool(true);
         }
         Ok(context)
