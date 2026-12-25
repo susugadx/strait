@@ -5,6 +5,7 @@
 
 .file-report-controls,
 .file-report-days,
+.file-revision-filters,
 .file-report-pages {
   display: flex;
   flex-wrap: wrap;
@@ -67,6 +68,29 @@
 
 .file-report-pages { align-items: center; }
 
+.file-revision-time { display: contents; }
+.file-revision-filters .button { font-variant-numeric: tabular-nums; }
+.file-revision-filters [aria-pressed="true"] { text-decoration: underline; text-underline-offset: 3px; }
+.file-report-day h4 { margin: 6px 0; color: var(--navy); }
+.file-revision-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 2fr);
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.file-revision-detail { padding-top: 6px; border-top: 1px solid var(--rule); }
+.file-revision-detail-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+.file-revision-detail-heading bdi { min-width: 0; }
+.file-revision-detail bdi { white-space: pre-wrap; }
+
 @media (max-width: 440px) {
   .file-report-details div { grid-template-columns: minmax(0, 1fr); }
+  .file-revision-pair { grid-template-columns: minmax(0, 1fr); gap: 3px; }
+  .file-revision-pair div { display: grid; grid-template-columns: 4em minmax(0, 1fr); }
+  .file-revision-pair .file-revision-difference { grid-template-columns: minmax(0, 1fr); }
 }
