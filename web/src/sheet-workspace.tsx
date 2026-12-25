@@ -1,11 +1,11 @@
-import { Fragment, useState, type FormEvent } from 'react';
-import { reviewTime } from './actions.ts';
+import { Fragment, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { reviewTime, type ActionEvent } from './actions.ts';
 import { ManuscriptPanel } from './manuscript-panel.tsx';
 import { ReportCheckPanel } from './report-check-panel.tsx';
 import { ReportExport } from './report-export.tsx';
 import { ReportPreview } from './report-preview.tsx';
 import { useOutcomeEditor } from './outcome-desk.tsx';
-import { ActionDesk, ActionSummary, useActionEditor } from './action-desk.tsx';
+import { ActionDesk, ActionSummary, WorkDueActions, useActionEditor } from './action-desk.tsx';
 import { draftLabel, isLatest, sameVersion, validText } from './model.ts';
 import { ReferenceDetails } from './references.tsx';
 import { UnitDownload } from './unit-download.tsx';
@@ -89,15 +89,31 @@ export function SheetWorkspace({ work, ...connection }: Connection & { work: She
     return refresh();
   }
 
-  function choose(next: Selection, focusEditor = false) {
+  // 別の版へ移るときは、元の施策が描画されてから位置を移す。
+  const actionFocus = useRef<`action-${string}` | undefined>(undefined);
+  useLayoutEffect(() => {
+    const target = actionFocus.current;
+    actionFocus.current = undefined;
+    if (target) goToSection(target);
+  }, [key]);
+
+  function choose(next: Selection, focus?: 'editor' | `action-${string}`) {
     if (frozen || (!canOpenNew && next === 'new')) return;
+    actionFocus.current = focus === 'editor' ? undefined : focus;
     actionEditor.close();
     outcomeEditor.close();
     setSelection(next);
     clearStopped();
     setValidation(false);
     clearNotice();
-    if (focusEditor || window.matchMedia('(max-width: 760px)').matches) goToSection('editor');
+    if (focus === 'editor' || (!focus && window.matchMedia('(max-width: 760px)').matches)) goToSection('editor');
+  }
+
+  function openDueAction(event: ActionEvent) {
+    if (frozen) return;
+    const target = `action-${event.action_id}` as const;
+    if (saved && sameVersion(saved, event)) goToSection(target);
+    else choose(versionRef(event), target);
   }
 
   function update(text: Edit['text'], use?: References) {
@@ -281,6 +297,7 @@ export function SheetWorkspace({ work, ...connection }: Connection & { work: She
             <h2 id="saved-heading">保存済みの下書き</h2>
             <span className="pill count">{work.drafts.length} 版</span>
           </div>
+          <WorkDueActions work={work} now={now} frozen={frozen} open={openDueAction} />
           {work.drafts.length ? <ul className="saved-list">
             {work.drafts.map(item =>
               <li key={editorKey(item)}>
@@ -309,7 +326,7 @@ export function SheetWorkspace({ work, ...connection }: Connection & { work: She
           onMismatch={() => stopWithReload('原稿の出力')} />}
         {!frozen && saved && kind === 'report' && <ReportPreview key={`${readKey}/${key}`} token={connection.token}
           scope={work.scope} saved={saved} latestReport={latestReport} onCheck={clearStopped}
-          onRevise={version => choose(version, true)}
+          onRevise={version => choose(version, 'editor')}
           onMismatch={() => stopWithReload('報告文のプレビュー')} />}
         {!frozen && saved && kind === 'report' && <ReportExport key={key} token={connection.token}
           work={work} saved={saved} frozen={frozen} onCheck={clearStopped}

@@ -1,9 +1,13 @@
 import { useLayoutEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { OutcomeDesk, type useOutcomeEditor } from './outcome-desk.tsx';
 import type { RecordOutcome } from './outcomes.ts';
-import { actionClock, actionTimeLabel, buildAction, isDue, judgments, lastAction, reviewField, startAction, type ActionEdit, type ActionHistory, type RecordAction } from './actions.ts';
+import {
+  actionClock, actionTimeLabel, buildAction, dueActionGroups, dueActions, dueActionsForWork, isDue, judgments, lastAction,
+  outcomeStatuses, reviewField, startAction, type ActionEdit, type ActionEvent, type ActionHistory, type RecordAction,
+} from './actions.ts';
 import { displayId, draftLabel, isLatest } from './model.ts';
-import { kindOf, kinds, type SheetVersion, type SheetWork } from './sheet.ts';
+import { editorKey, kindOf, kinds, type SheetVersion, type SheetWork } from './sheet.ts';
+import { goToSection } from './workspace.tsx';
 
 // 読取中に表示を外しても、手入力だけを仕事・保存版・施策ごとに保持する。
 export function useActionEditor(versionKey: string) {
@@ -34,6 +38,77 @@ export function ActionSummary({ saved, now }: { saved: SheetVersion; now: number
   if (!saved.actions.length) return null;
   const due = saved.actions.filter(item => isDue(item, now)).length;
   return <small>施策 {saved.actions.length} 件{due > 0 && <strong className="due"> · 確認期日到来 {due} 件</strong>}</small>;
+}
+
+const dueFilters = [
+  ['all', 'すべて'], ['deferred', '保留の再確認'], ['accepted', '実施後の効果確認'],
+  ['unrecorded', '結果未記録'], ['unconfirmed', '未確定の結果あり'],
+] as const;
+
+function DueActions({ due, clock, describe, open, frozen = false }: {
+  due: ReturnType<typeof dueActions>;
+  clock: Intl.DateTimeFormat;
+  describe: (event: ActionEvent) => { id: string; version?: string };
+  open: (event: ActionEvent) => void;
+  frozen?: boolean;
+}) {
+  const [filter, setFilter] = useState<(typeof dueFilters)[number][0]>('all');
+  const rows = dueActionGroups(due);
+  const visible = rows[filter];
+  return <>
+    <div className="action-heading" role="group" aria-label="期日の絞り込み">
+      {dueFilters.map(([value, label]) => (
+        <button key={value} type="button" className={filter === value ? 'button primary' : 'button secondary'}
+          aria-pressed={filter === value} onClick={() => setFilter(value)}>
+          {label} {rows[value].length}件
+        </button>
+      ))}
+    </div>
+    {visible.length === 0 ? <p>該当する施策はありません。</p> : <ul>
+      {visible.map(({ event, results }) => {
+        const counts = (Object.keys(outcomeStatuses) as (keyof typeof outcomeStatuses)[])
+          .flatMap(status => results[status] ? [outcomeStatuses[status] + ' ' + results[status] + '件'] : []);
+        const { id, version } = describe(event);
+        return <li key={event.action_id} data-testid="due-action" data-action-id={event.action_id}
+          data-artifact-id={event.artifact_id} data-revision={event.revision}>
+          {version && <div>{version}</div>}
+          <div className="action-heading">
+            <strong className="due">{event.disposition === 'deferred' ? '保留期限到来' : '効果確認期日到来'}</strong>
+            <Time clock={clock} stamp={event.review_at} />
+            <button type="button" className="button secondary" disabled={frozen}
+              aria-label={version && version + 'の施策 ' + id + 'へ移動'} onClick={() => open(event)}>
+              施策 {id}へ移動
+            </button>
+          </div>
+          <p>{event.note}</p>
+          {event.disposition === 'accepted' && <div>
+            {counts.length ? '確認する結果あり · ' + counts.join(' · ') : '結果未記録'}
+          </div>}
+        </li>;
+      })}
+    </ul>}
+  </>;
+}
+
+export function WorkDueActions({ work, now, frozen, open }: {
+  work: SheetWork; now: number; frozen: boolean; open: (event: ActionEvent) => void;
+}) {
+  const due = dueActionsForWork(work, now);
+  const artifacts = work.drafts.map(saved => saved.artifact_id);
+  const idsByVersion = new Map(work.drafts.map(saved => [
+    editorKey(saved), saved.actions.map(history => lastAction(history).action_id),
+  ] as const));
+  function describe(event: ActionEvent) {
+    const kind = work.scope.purpose === 'acquisition' ? '原稿' : '報告';
+    return {
+      id: displayId(event.action_id, idsByVersion.get(editorKey(event)) ?? []),
+      version: kind + ' ' + displayId(event.artifact_id, artifacts) + ' · 第 ' + event.revision + ' 版',
+    };
+  }
+  return <details className="action-desk" data-testid="work-due-actions">
+    <summary>仕事全体で期日が来た施策（{due.length}件）</summary>
+    <DueActions due={due} clock={actionClock()} describe={describe} open={open} frozen={frozen} />
+  </details>;
 }
 
 function History({ history, now, id, clock }: {
@@ -181,10 +256,17 @@ export function ActionDesk(desk: DeskProps) {
     <p>保存済みの内容が対象です。投稿・送信・計測は行いません。</p>
     <p>日時は端末の現地時刻（{timeZone}）です。</p>
     {message}
+    <section aria-labelledby="due-actions-heading" data-testid="due-actions">
+      <h4 id="due-actions-heading">期日が来た施策</h4>
+      <DueActions key={editorKey(saved)} due={dueActions(saved.actions, work.outcomes, now)} clock={clock}
+        describe={event => ({ id: displayId(event.action_id, ids) })}
+        open={event => goToSection('action-' + event.action_id)} />
+    </section>
     {saved.actions.map(history => {
       const { action_id, disposition } = lastAction(history);
       const unsaved = editor.get(action_id);
-      return <article key={action_id} tabIndex={-1} data-testid="action-item" data-action-id={action_id} data-disposition={disposition}>
+      return <article key={action_id} id={'action-' + action_id} tabIndex={-1}
+        data-testid="action-item" data-action-id={action_id} data-disposition={disposition}>
         <History clock={clock} history={history} now={now} id={displayId(action_id, ids)} />
         {disposition === 'accepted' && <OutcomeDesk event={lastAction(history)} scope={work.scope}
           allowed={work.canRecordOutcome} editor={desk.outcomeEditor} history={work.outcomes}
