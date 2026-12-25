@@ -2,7 +2,7 @@
 
 import csv
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from io import StringIO
 from typing import BinaryIO, Literal
@@ -52,12 +52,26 @@ class _FileSeries(SearchSeries):
     report: FileReport
 
 
+def _ordered_pairs(
+    pairs: Iterable[tuple[Observation, Observation]],
+) -> tuple[tuple[Observation, Observation], ...]:
+    return tuple(sorted(pairs, key=lambda pair: (pair[0].day, pair[0].series.term, pair[0].series.page)))
+
+
 @dataclass(frozen=True)
 class _SearchImport:
-    # 0行は取得元で確認した場合だけ記録する。復元時に行数が変わったら別の版が必要。
     origin: FileOrigin
     coverage_id: str
-    row_count: int
+    # 取込版と同じ不変の組を参照し、検索語やページを取込記録の表示に含めない。
+    pairs: tuple[tuple[Observation, Observation], ...] = field(repr=False)
+
+    def __post_init__(self) -> None:
+        # 取込記録を組み直した場合も、版の照合に使う順序をここでそろえる。
+        object.__setattr__(self, "pairs", _ordered_pairs(self.pairs))
+
+    @property
+    def row_count(self) -> int:
+        return len(self.pairs)
 
 
 @dataclass(frozen=True)
@@ -72,7 +86,12 @@ class SearchFileRevision(FileOrigin):
         if self.report.medium != "search_console" or not isinstance(self.pairs, tuple):
             raise ValueError("expected daily search pairs")
         origin = FileOrigin(self.report, self.evidence, self.acquired_at, self.available_at)
-        if self.imported != _SearchImport(origin, self.coverage_id, len(self.pairs)):
+        if (
+            not isinstance(self.imported, _SearchImport)
+            or self.imported.origin != origin
+            or self.imported.coverage_id != self.coverage_id
+            or self.imported.row_count != len(self.pairs)
+        ):
             raise ValueError("search file differs from the original import")
         seen: set[tuple[date, str, str]] = set()
         for pair in self.pairs:
@@ -95,9 +114,11 @@ class SearchFileRevision(FileOrigin):
                 raise ValueError("duplicate daily search pair")
             seen.add(key)
         _check_finality(row for pair in self.pairs for row in pair)
-        # 原本と復元版を同じ順で比較する。クリックと表示回数の組は崩さない。
-        ordered = sorted(self.pairs, key=lambda pair: (pair[0].day, pair[0].series.term, pair[0].series.page))
-        object.__setattr__(self, "pairs", tuple(ordered))
+        # 復元時は抽出対象外の行も含め、取込時と同じ順序で全組を照合する。
+        if self.pairs is not self.imported.pairs:
+            if _ordered_pairs(self.pairs) != self.imported.pairs:
+                raise ValueError("search rows differ from the original import")
+            object.__setattr__(self, "pairs", self.imported.pairs)
 
 
 def parse_search_file(
@@ -139,9 +160,9 @@ def parse_search_file(
     if confirmed_empty is not empty:
         raise ValueError("empty search file confirmation does not match rows")
     origin = FileOrigin(report, evidence, acquired_at, available_at)
-    imported = _SearchImport(origin, coverage, len(pairs))
+    imported = _SearchImport(origin, coverage, tuple(pairs))
     return SearchFileRevision(
-        report, evidence, acquired_at, available_at, coverage, tuple(pairs), imported,
+        report, evidence, acquired_at, available_at, coverage, imported.pairs, imported,
     )
 
 
@@ -151,16 +172,105 @@ class FileSearchComparison:
     comparison: SearchComparison
 
 
+@dataclass(frozen=True)
+class RetainedSearchFile:
+    """保存側が返す受領時の原本・版と保有期限、その版の明細。"""
+
+    origin: FileOrigin
+    retain_until: datetime | None
+    revision: SearchFileRevision = field(repr=False)
+
+
+ReadSearchFile = Callable[[FileOrigin], RetainedSearchFile | None]
+
+
 def compare_search_file(
     report: FileReport, history: Iterable[SearchFileRevision], *, query: str, page: str,
     before: Period, after: Period, as_of: datetime, now: datetime, allowed: SearchCheck,
     evidence: Evidence | None = None,
 ) -> FileSearchComparison | None:
     """ファイル全体の版を先に決め、訂正で消えた検索語やページを旧版から補わない。"""
+    results = _compare_search_pairs(
+        report, history, pairs=((query, page),), before=before, after=after,
+        as_of=as_of, now=now, allowed=allowed, evidence=evidence,
+    )
+    return results[0] if results is not None else None
+
+
+def reopen_search_file(
+    report: FileReport, saved: FileSearchComparison, *, now: datetime, allowed: SearchCheck,
+    read: ReadSearchFile,
+) -> FileSearchComparison:
+    """保存した検索語・ページと期間で当時の比較を再計算する。"""
+    if not isinstance(saved, FileSearchComparison):
+        raise ValueError("expected a saved search comparison")
+    result, = _reopen_search_pairs(report, saved.origin, (saved.comparison,), now, allowed, read)
+    if result != saved:
+        raise ValueError("saved search comparison differs from the original")
+    return result
+
+
+def _reopen_search_pairs(
+    report: FileReport, origin: FileOrigin, comparisons: tuple[SearchComparison, ...],
+    now: datetime, allowed: SearchCheck, read: ReadSearchFile,
+) -> tuple[FileSearchComparison, ...]:
+    now = fixed_utc(now)
+    if type(origin) is not FileOrigin or origin.report != report or not comparisons:
+        raise ValueError("expected a saved comparison for this report")
+    first = comparisons[0]
+    for item in comparisons:
+        if (
+            not isinstance(item, SearchComparison) or not isinstance(item.series, _FileSeries)
+            or item.series.report != report or item.scope != report.scope
+            or item.series.coverage_id != first.series.coverage_id
+            or item.as_of != first.as_of or item.as_of < origin.available_at
+            or item.before.period != first.before.period or item.after.period != first.after.period
+        ):
+            raise ValueError("inconsistent saved search conditions")
+
+    def retained():
+        # 共通の読取許可・取得条件・判定時刻の検査後に、指定した1版だけを求める。
+        stored = read(origin)
+        if (
+            not isinstance(stored, RetainedSearchFile) or stored.origin != origin
+            or not isinstance(stored.revision, SearchFileRevision) or stored.revision.imported.origin != origin
+        ):
+            raise ValueError("requested search file unavailable or mismatched")
+        if stored.retain_until is None or now >= fixed_utc(stored.retain_until):
+            raise PermissionError("search file revision no longer retained")
+        yield stored.revision
+
+    results = _compare_search_pairs(
+        report, retained(), pairs=((c.series.term, c.series.page) for c in comparisons),
+        before=first.before.period, after=first.after.period, as_of=first.as_of, now=now,
+        allowed=allowed, evidence=origin.evidence, expected_coverage=first.series.coverage_id,
+    )
+    if results is None:
+        raise ValueError("requested search file unavailable")
+    return results
+
+
+def _compare_search_pairs(
+    report: FileReport, history: Iterable[SearchFileRevision], *, pairs: Iterable[tuple[str, str]],
+    before: Period, after: Period, as_of: datetime, now: datetime, allowed: SearchCheck,
+    evidence: Evidence | None, expected_coverage: str | None = None,
+) -> tuple[FileSearchComparison, ...] | None:
+    """現在の許可と採用版を一度だけ決め、指定した組を入力順に比較する。"""
     now = fixed_utc(now)
     coverage = _access(report, "read", now, allowed)
-    _label(query)
-    _label(page)
+    if expected_coverage is not None and coverage != expected_coverage:
+        raise PermissionError("search file conditions changed")
+    groups: dict[tuple[str, str], list[tuple[Observation, Observation]]] = {}
+    for key in pairs:
+        if not isinstance(key, tuple) or len(key) != 2:
+            raise ValueError("expected a query and page pair")
+        _label(key[0])
+        _label(key[1])
+        if key in groups:
+            raise ValueError("duplicate query and page pair")
+        groups[key] = []
+    if not groups:
+        raise ValueError("expected at least one query and page pair")
 
     def permitted():
         for item in history:
@@ -173,12 +283,21 @@ def compare_search_file(
     )
     if selected is None:
         return None
-    clicks = _FileSeries(query, "search_clicks", "count", report.source_id, page, coverage, report)
-    impressions = replace(clicks, metric="search_impressions")
-    matched = tuple(pair for pair in selected.pairs if pair[0].series == clicks)
-    result = compare_search(
-        Snapshot(report.scope, clicks, report.period, as_of, tuple(pair[0] for pair in matched)),
-        Snapshot(report.scope, impressions, report.period, as_of, tuple(pair[1] for pair in matched)),
-        before=before, after=after, covered_period=report.period,
-    )
-    return FileSearchComparison(selected.imported.origin, result)
+
+    for row in selected.pairs:
+        series = row[0].series
+        matched = groups.get((series.term, series.page))
+        if matched is not None:
+            matched.append(row)
+
+    results = []
+    for (query, page), matched in groups.items():
+        clicks = _FileSeries(query, "search_clicks", "count", report.source_id, page, coverage, report)
+        impressions = replace(clicks, metric="search_impressions")
+        result = compare_search(
+            Snapshot(report.scope, clicks, report.period, as_of, tuple(pair[0] for pair in matched)),
+            Snapshot(report.scope, impressions, report.period, as_of, tuple(pair[1] for pair in matched)),
+            before=before, after=after, covered_period=report.period,
+        )
+        results.append(FileSearchComparison(selected.imported.origin, result))
+    return tuple(results)
