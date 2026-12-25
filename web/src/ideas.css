@@ -8,6 +8,11 @@
 .ideas-meta { color: var(--muted); font-size: 12px; }
 .ideas-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .ideas-comparison { margin-top: 14px; }
+.ideas-time { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 12em); gap: 10px; margin: 12px 0 4px; }
+.ideas-time label { display: grid; min-width: 0; gap: 4px; font-size: 13px; font-weight: 680; }
+.ideas-judgments { margin-top: 10px; font-size: 13px; }
+.ideas-judgments summary { cursor: pointer; color: #29548a; }
+.ideas-judgments .button { margin-top: 6px; white-space: normal; }
 .ideas-options { margin-top: 8px; }
 .ideas-options > li { min-width: 0; }
 .ideas-options button { display: grid; gap: 4px; }
@@ -71,7 +76,7 @@
 .ideas :where(input, textarea, select) { min-height: 42px; }
 
 @media (max-width: 620px) {
-  .ideas-two { grid-template-columns: minmax(0, 1fr); }
+  .ideas-two, .ideas-time { grid-template-columns: minmax(0, 1fr); }
   .ideas-details { grid-template-columns: minmax(0, 1fr); gap: 2px; }
   .ideas-details dd:not(:last-child) { margin-bottom: 5px; }
   .ideas .button { min-height: 44px; }
