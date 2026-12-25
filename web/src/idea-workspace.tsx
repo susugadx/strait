@@ -3,7 +3,7 @@ import { deadlineTime } from './actions.ts';
 import { ApiError, matchesScope } from './api.ts';
 import {
   changedIdeaFields, type ComparedField, buildEstimates, buildInitial, buildPlan, buildResult, decisions, dueReevaluations, estimateFields, optionKey,
-  saveIdeas, sourceKey, type EstimateField,
+  saveIdeas, sourceKey, timeBalance, workPeriods, type EstimateField,
   type Estimate, type Finding, type IdeaOption, type IdeaRecord, type IdeaResult, type IdeaSave,
   type IdeasWork, type InitialOption, type OptionRef,
 } from './ideas.ts';
@@ -204,11 +204,12 @@ function EstimateLabel({ estimate, summary = false }: { estimate: Estimate | nul
   </>;
 }
 
-function ComparisonDetails({ row }: { row: IdeaOption }) {
+function ComparisonDetails({ row, balance }: { row: IdeaOption; balance: string }) {
   return <dl className="ideas-comparison-details">
     <dt>見込費用</dt><dd data-field="estimated_cost"><EstimateLabel estimate={row.estimated_cost} summary /></dd>
     <dt>見込粗利</dt><dd data-field="expected_gross_profit"><EstimateLabel estimate={row.expected_gross_profit} summary /></dd>
     <dt>見込工数</dt><dd data-field="estimated_work_time"><EstimateLabel estimate={row.estimated_work_time} summary /></dd>
+    <dt>時間の過不足</dt><dd data-field="time-balance" aria-live="polite"><strong>{balance}</strong></dd>
     <dt>継続負担</dt><dd data-field="recurring_burden">{row.recurring_burden ?? '未確認'}</dd>
     <dt>不満・困り事</dt><dd data-field="complaints"><FindingLabel finding={row.complaints} summary /></dd>
     <dt>支払い意思</dt><dd data-field="willingness_to_pay"><FindingLabel finding={row.willingness_to_pay} summary /></dd>
@@ -320,6 +321,68 @@ function VersionChanges({ selected, latest, sources }: {
   </section>;
 }
 
+function Comparison({ rows, results, resultIds, selectedId, disabled, select }: {
+  rows: IdeaOption[]; results: IdeaResult[]; resultIds: string[]; selectedId: string;
+  disabled: boolean; select: (ref: OptionRef, focus: SelectionFocus) => void;
+}) {
+  const [index, setIndex] = useState(0);
+  const [minutes, setMinutes] = useState('');
+  const periods = workPeriods(rows);
+  const ids = rows.map(row => row.option.option_id);
+  const hasDetails = rows.some(row =>
+    row.estimated_cost !== null || row.expected_gross_profit !== null || row.estimated_work_time !== null
+    || row.recurring_burden !== null || row.complaints.state === 'observed' || row.willingness_to_pay.state === 'observed');
+  return <section className="ideas-comparison" aria-labelledby="ideas-comparison-heading" data-testid="ideas-comparison">
+    <h3 id="ideas-comparison-heading">保存済みの最新版を比較</h3>
+    {!hasDetails && <p className="ideas-meta" data-testid="ideas-comparison-empty">
+      費用・粗利・工数は未試算、継続負担・不満・支払い意思は未確認です。
+    </p>}
+    {periods.length > 0 && <>
+      <div className="ideas-time">
+        <label>見込工数の対象期間
+          <select value={index} data-testid="ideas-period" onChange={event => {
+            setIndex(Number(event.target.value));
+            setMinutes('');
+          }}>
+            {periods.map((period, i) => <option key={i} value={i}>{periodLabel(period)}</option>)}
+          </select>
+        </label>
+        <label>使える時間（分）
+          <input inputMode="numeric" autoComplete="off" data-testid="ideas-minutes"
+            value={minutes} onChange={event => setMinutes(event.target.value)} placeholder="例 150" />
+        </label>
+      </div>
+      <p className="ideas-meta">{periodLabel(periods[index])} に使える時間を0以上の整数で入力します。
+        期間の変更や読み直しで入力は消えます。保存や送信は行いません。</p>
+    </>}
+    <ul className="ideas-two ideas-options" aria-label="比較する案">
+      {rows.map(row => {
+        const id = row.option.option_id;
+        const history = results.filter(item => item.option.option_id === id);
+        return <li key={id} data-testid="ideas-comparison-option" data-option-id={id} data-revision={row.option.revision}>
+          <button type="button" className="candidate-card" data-testid="ideas-option"
+            data-option-id={id} aria-pressed={selectedId === id} disabled={disabled}
+            onClick={() => select(row.option, 'option')}>
+            <strong>{row.name}</strong>
+            <span className="ideas-card-proposal">{row.proposal}</span>
+            <span className="ideas-meta">案 {displayId(id, ids)} · 第 {row.option.revision} 版</span>
+          </button>
+          {hasDetails && <ComparisonDetails row={row} balance={timeBalance(row.estimated_work_time, periods[index], minutes)} />}
+          {history.length > 0 && <details className="ideas-judgments">
+            <summary>この案の試験結果と判断（全版 {history.length}件）</summary>
+            {history.map(item => <button key={item.result_id} type="button" className="button secondary ideas-review-target"
+              data-testid="ideas-judgment" data-result-id={item.result_id} disabled={disabled}
+              onClick={() => select(item.option, { resultId: item.result_id })}>
+              第 {item.option.revision} 版 · {decisions[item.decision]} · 判断 {displayId(item.result_id, resultIds)}
+              <br />{item.decided_at} の理由と結果を開く
+            </button>)}
+          </details>}
+        </li>;
+      })}
+    </ul>
+  </section>;
+}
+
 function OptionDetail({ row, sources }: { row: IdeaOption; sources: IdeaRecord['sources'] }) {
   const { complaints, willingness_to_pay: willingness, test_plan: plan } = row;
   return <dl className="ideas-details">
@@ -379,13 +442,9 @@ export function IdeaWorkspace({ token, work, activity, reload }: Omit<Connection
   const editing = edit && edit.key === key && (edit.form === 'estimates' ? latestSelected : edit.form === trialForm)
     ? edit.form : undefined;
   const form = record ? editing : 'initial';
-  const editingBeforeSave = editing && !pending;
+  const editingBeforeSave = editing !== undefined && !pending;
   const navigationDisabled = operationInProgress || editingBeforeSave;
   const optionIds = [...latest.keys()];
-  const comparison = [...latest.values()];
-  const hasComparisonDetails = comparison.some(row =>
-    row.estimated_cost !== null || row.expected_gross_profit !== null || row.estimated_work_time !== null
-    || row.recurring_burden !== null || row.complaints.state === 'observed' || row.willingness_to_pay.state === 'observed');
   // 再読中は入力を DOM から外す。閲覧できた同じ仕事・案・版のフォームだけに戻す。
   useLayoutEffect(() => {
     const draft = restore.current;
@@ -565,27 +624,8 @@ export function IdeaWorkspace({ token, work, activity, reload }: Omit<Connection
                   <h2>確かめたい問い</h2>
                   <p className="ideas-question">{record.question}</p>
                   <p className="ideas-meta" data-testid="ideas-revision">仕事の保存記録 · 第 {work.revision} 版</p>
-                  <section className="ideas-comparison" aria-labelledby="ideas-comparison-heading" data-testid="ideas-comparison">
-                    <h3 id="ideas-comparison-heading">保存済みの最新版を比較</h3>
-                    {!hasComparisonDetails && <p className="ideas-meta" data-testid="ideas-comparison-empty">
-                      費用・粗利・工数は未試算、継続負担・不満・支払い意思は未確認です。
-                    </p>}
-                    <ul className="ideas-two ideas-options" aria-label="比較する案">
-                      {comparison.map(row => {
-                        const id = row.option.option_id;
-                        return <li key={id} data-testid="ideas-comparison-option" data-option-id={id} data-revision={row.option.revision}>
-                          <button type="button" className="candidate-card" data-testid="ideas-option"
-                            data-option-id={id} aria-pressed={selected.option.option_id === id} disabled={navigationDisabled}
-                            onClick={() => select(row.option, 'option')}>
-                            <strong>{row.name}</strong>
-                            <span className="ideas-card-proposal">{row.proposal}</span>
-                            <span className="ideas-meta">案 {displayId(id, optionIds)} · 第 {row.option.revision} 版</span>
-                          </button>
-                          {hasComparisonDetails && <ComparisonDetails row={row} />}
-                        </li>;
-                      })}
-                    </ul>
-                  </section>
+                  <Comparison key={work.revision} rows={[...latest.values()]} results={record.results} resultIds={resultIds}
+                    selectedId={selected.option.option_id} disabled={navigationDisabled} select={select} />
                 </section>
                 {due.length > 0 && <section className="panel ideas-panel" aria-labelledby="ideas-due-heading"
                   data-testid="ideas-due-reviews">

@@ -435,6 +435,24 @@ async function exercise(browser) {
   assert.match(duration, /2026.12.0?1/);
   assert.match(duration, /2027.0?1.0?1/);
   assert.match(await value(rental, 'recurring_burden'), /返却のたび/);
+  const minutes = listing.getByTestId('ideas-minutes');
+  const period = listing.getByTestId('ideas-period');
+  const balance = id => value(id, 'time-balance');
+  assert.equal(await period.locator('option').count(), 1);
+  assert.match(await balance(room), /未試算/);
+  assert.match(await balance(rental), /未入力/);
+  await minutes.fill('0');
+  assert.equal(await balance(rental), '不足 540 分');
+  await minutes.fill('540');
+  assert.equal(await balance(rental), 'ちょうど');
+  await minutes.fill('541');
+  assert.equal(await balance(rental), '余り 1 分');
+  const priorDecision = card(rental).getByTestId('ideas-judgment');
+  await card(rental).locator('summary').click();
+  assert.match(await priorDecision.innerText(), /第 1 版 · 見送り/);
+  await priorDecision.click();
+  assert.match(await page.getByTestId('ideas-result').innerText(), /返却対応が負担/);
+  assert.equal(await minutes.inputValue(), '541');
   await fits(page);
 
   const previous = await selectOption(page, history.option.option_id, 2);
@@ -472,6 +490,9 @@ async function exercise(browser) {
   const burden = draft.locator('[name="burden"]');
   const draftText = '時計が進む間の未保存の継続負担';
   await burden.fill(draftText);
+  await card(rental).locator('summary').click();
+  assert.ok(await priorDecision.isDisabled());
+  assert.equal(await minutes.inputValue(), '');
   let clockRequests = 0;
   page.on('request', request => {
     if (new URL(request.url()).pathname.startsWith('/api/')) clockRequests += 1;
@@ -594,8 +615,10 @@ async function exercise(browser) {
   await page.getByTestId('ideas-save-estimates').click();
   await retry.waitFor();
   assert.equal(receipts[5].result.revision, 4);
+  await minutes.fill('60');
   await retry.click();
   await page.getByTestId('ideas-revision').filter({ hasText: '第 4 版' }).waitFor();
+  assert.equal(await minutes.inputValue(), '');
   assert.deepEqual(saves[6], saves[5]);
   assert.deepEqual(receipts[6], receipts[5]);
   assert.equal(await target.getAttribute('data-option-id'), room);
@@ -641,6 +664,16 @@ async function exercise(browser) {
   assert.match(await value(room, 'estimated_cost'), /^0\s*円/);
   assert.match(await value(room, 'expected_gross_profit'), /-351\.25\s*円/);
   assert.match(await value(room, 'estimated_work_time'), /2\.50\s*時間/);
+  assert.equal(await period.locator('option').count(), 2);
+  await period.selectOption({ label: await period.locator('option').filter({ hasText: '2027/02/01' }).innerText() });
+  await minutes.fill('150');
+  assert.equal(await balance(room), 'ちょうど');
+  assert.match(await balance(rental), /対象期間が異なります/);
+  await period.selectOption({ label: await period.locator('option').filter({ hasText: '2026/12/01' }).innerText() });
+  assert.equal(await minutes.inputValue(), '');
+  await minutes.fill('150');
+  assert.match(await balance(room), /対象期間が異なります/);
+  assert.equal(await balance(rental), '不足 390 分');
   assert.match(await value(room, 'recurring_burden'), /月末に在庫確認/);
   assert.match(await value(rental, 'expected_gross_profit'), /-2000\s*円/);
   await selectOption(page, room, 3);
@@ -671,6 +704,7 @@ async function exercise(browser) {
   assert.deepEqual(saves[7].record.results.at(-1).option, chosen.option);
   await retry.click();
   await page.getByTestId('ideas-revision').filter({ hasText: '第 5 版' }).waitFor();
+  assert.equal(await minutes.inputValue(), '');
   assert.deepEqual(saves[8], saves[7]);
   assert.deepEqual(receipts[8], receipts[7]);
   await page.reload();
@@ -686,6 +720,20 @@ async function exercise(browser) {
   await compare.click();
   await fits(page);
   const requestsBeforeJump = clockRequests;
+  await card(room).locator('summary').click();
+  assert.equal(await card(room).getByTestId('ideas-judgment').count(), 2);
+  for (const item of history.judgments) {
+    const link = card(room).locator('[data-testid="ideas-judgment"][data-result-id="' + item.result_id + '"]');
+    await link.press('Enter');
+    assert.equal(await target.getAttribute('data-option-id'), room);
+    assert.equal(await target.getAttribute('data-revision'), String(item.option.revision));
+    const focused = target.locator('[data-result-id="' + item.result_id + '"]');
+    assert.ok(await focused.evaluate(element => document.activeElement === element));
+    assert.ok((await focused.innerText()).includes(item.reason));
+    assert.equal(await focused.getByTestId('ideas-source').getAttribute('data-revision'), String(item.source_versions[0].revision));
+  }
+  await fits(page);
+  await selectOption(page, rental, 1);
   await checkDueJudgments(page, history.judgments);
   assert.equal(clockRequests, requestsBeforeJump);
   await selectOption(page, rental, 1);
@@ -694,13 +742,15 @@ async function exercise(browser) {
   await compareTabs(browser, origin, token, chosen.option);
   await page.getByTestId('ideas-add-result').click();
   const discarded = '閲覧を失った仕事の未保存入力';
+  await minutes.fill('123');
   await fill(result, { observed: discarded });
   await checkpoint('tabs-rechecked');
   await checkpoint('revoked');
   await page.getByTestId('ideas-refresh').click();
   await page.getByRole('heading', { name: 'この仕事を開けません' }).waitFor();
   for (const id of ['ideas-option', 'ideas-source', 'ideas-result', 'ideas-option-detail', 'ideas-due-review', 'ideas-due-reviews',
-    'ideas-comparison', 'ideas-comparison-option', 'ideas-comparison-empty', 'ideas-changes', 'ideas-result-form']) {
+    'ideas-comparison', 'ideas-comparison-option', 'ideas-comparison-empty', 'ideas-changes', 'ideas-result-form',
+    'ideas-minutes', 'ideas-period', 'ideas-judgment']) {
     assert.equal(await page.getByTestId(id).count(), 0);
   }
   const body = await page.locator('body').innerText();

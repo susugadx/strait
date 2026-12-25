@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { changedIdeaFields, buildEstimates, buildInitial, buildPlan, buildResult, dueReevaluations, readIdeas, saveIdeas } from '../src/ideas.ts';
+import { changedIdeaFields, buildEstimates, buildInitial, buildPlan, buildResult, dueReevaluations, readIdeas, saveIdeas,
+  timeBalance, workPeriods } from '../src/ideas.ts';
 
 const history = JSON.parse(readFileSync(new URL(
   '../../crates/strait-contract/tests/fixtures/exploration/record.json', import.meta.url,
@@ -23,6 +24,38 @@ const figures = {
   estimated_work_time: { ...noFigure, value: '2.50', unit: '時間' },
   burden: '月末に在庫確認', clearBurden: false,
 };
+
+test('余りと不足は時間から分に直し、小数部と大きな値を丸めない', () => {
+  const figure = history.options[0].estimated_work_time;
+  const balance = (value, unit, minutes) => timeBalance({ ...figure, value, unit }, figure.period, minutes);
+  assert.equal(balance('2.50', '時間', '150'), 'ちょうど');
+  assert.equal(balance('0', '分', '0'), 'ちょうど');
+  assert.equal(balance('0.01', '時間', '1'), '余り 0.4 分');
+  assert.equal(balance('1.00000000000000001', '時間', '60'), '不足 0.0000000000000006 分');
+  assert.equal(balance('9007199254740993', '分', '9007199254740992'), '不足 1 分');
+  const long = '1.' + '0'.repeat(1019) + '1';
+  assert.equal(balance(long, '時間', '60'), '不足 0.' + '0'.repeat(1018) + '6 分');
+  assert.match(balance(long + '0', '時間', '60'), /計算上限/);
+  assert.match(balance('1', '分', '9'.repeat(1024)), /計算上限/);
+  assert.equal(balance('2', '分', ''), '使える時間が未入力です');
+  for (const bad of ['-1', '0.1', '1e3', ' ']) assert.match(balance('2', '分', bad), /整数/);
+  for (const unit of ['日', '時間／週', '人分']) assert.match(balance('2', unit, '120'), /比較保留/);
+});
+
+test('開始、終了、時差が一致する期間だけをまとめ、未試算と別期間の比較を保留する', () => {
+  const row = history.options[0];
+  const estimate = row.estimated_work_time;
+  const period = estimate.period;
+  const same = { ...period, start_at: '2026-12-01T00:00:00.000+09:00' };
+  const later = { ...period, end_at: '2027-01-01T00:00:00.000001+09:00' };
+  const earlier = { ...period, start_at: '2026-11-30T00:00:00+09:00' };
+  const utc = { start_at: '2026-11-30T15:00:00Z', end_at: '2026-12-31T15:00:00Z', time_zone: '+00:00' };
+  const trial = window => ({ ...row, estimated_work_time: { ...estimate, period: window } });
+  assert.deepEqual(workPeriods([row, trial(same), trial(later), trial(earlier), trial(utc)]), [period, later, earlier, utc]);
+  assert.equal(timeBalance(estimate, same, '0'), '不足 270 分');
+  for (const other of [later, earlier, utc]) assert.match(timeBalance(estimate, other, '270'), /対象期間が異なります/);
+  assert.match(timeBalance(null, period, '0'), /未試算/);
+});
 
 test('同名の別案や新旧逆の比較を行わず、出典の順序と版の違いを区別する', () => {
   const [first, later, other] = history.options;

@@ -82,6 +82,39 @@ export function optionKey(ref: OptionRef) {
   return ref.option_id + '/' + ref.revision;
 }
 
+export function workPeriods(latest: IdeaOption[]) {
+  const periods: Period[] = [];
+  for (const row of latest) {
+    const estimate = row.estimated_work_time;
+    if (estimate && !periods.some(window => sameWindow(window, estimate.period))) periods.push(estimate.period);
+  }
+  return periods;
+}
+
+function sameWindow(left: Period, right: Period) {
+  return left.time_zone === right.time_zone && compareTime(left.start_at, right.start_at) === 0
+    && compareTime(left.end_at, right.end_at) === 0;
+}
+
+export function timeBalance(estimate: Estimate | null, window: Period | undefined, minutes: string) {
+  if (!estimate) return '比較保留（工数が未試算）';
+  if (!window || !sameWindow(window, estimate.period)) return '比較保留（対象期間が異なります）';
+  if (estimate.unit !== '分' && estimate.unit !== '時間') return '比較保留（単位は分・時間のみ対応）';
+  if (!minutes) return '使える時間が未入力です';
+  if (minutes.length + estimate.value.length > 1024) return '比較保留（画面の計算上限は両方の数値で計1024文字です）';
+  if (!/^\d+$/.test(minutes)) return '0以上の整数で入力してください';
+
+  // 小数部の桁をそろえた整数で差を取り、端数を丸めずに分へ戻す。
+  const [whole, fraction = ''] = estimate.value.split('.');
+  const needed = BigInt(whole + fraction) * (estimate.unit === '時間' ? 60n : 1n);
+  const difference = BigInt(minutes + '0'.repeat(fraction.length)) - needed;
+  if (difference === 0n) return 'ちょうど';
+  const digits = String(difference < 0n ? -difference : difference).padStart(fraction.length + 1, '0');
+  const point = digits.length - fraction.length;
+  const decimal = digits.slice(point).replace(/0+$/, '');
+  return (difference > 0n ? '余り ' : '不足 ') + digits.slice(0, point) + (decimal && '.' + decimal) + ' 分';
+}
+
 export function dueReevaluations(record: IdeaRecord, checkedAt: string) {
   const options = new Map(record.options.map(row => [optionKey(row.option), row]));
   const due: { option: IdeaOption; result: IdeaResult }[] = [];
