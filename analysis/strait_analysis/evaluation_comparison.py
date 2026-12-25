@@ -260,6 +260,14 @@ def _check_listed_input(key: HistoryKey, result: Review, listed_digest: bytes | 
         raise PermissionError("daily history unavailable")
 
 
+def _read_selected(
+    key: HistoryKey, listed_digest: bytes | None, *, now: datetime, read: HistoryRead,
+) -> Review:
+    result = read_evaluation(key, now=now, read=read)
+    _check_listed_input(key, result, listed_digest)
+    return result
+
+
 def list_evaluation_choices(
     issue: HistoryKey, candidates: Sequence[HistoryKey], *, now: datetime, read: HistoryRead,
 ) -> tuple[EvaluationChoice, ...]:
@@ -338,8 +346,7 @@ def draft_from_evaluation(
     """選んだ版を再照会し、一覧から選んだ場合は一覧取得時の内容と照合する。"""
     key, listed_digest = _selection_input(chosen)
     _check_selection(issue, (key,))
-    result = read_evaluation(key, now=now, read=read)
-    _check_listed_input(key, result, listed_digest)
+    result = _read_selected(key, listed_digest, now=now, read=read)
     return _draft_for_selection(key, result, knowledge, period, now=now, allowed=allowed)
 
 

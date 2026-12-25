@@ -79,6 +79,30 @@ PY
 
 [架空の保存先での試験](../analysis/tests/test_evaluation_history.py)では、同じ時点で受付40件を45件に訂正した後に、目標42件を達成した版と未達の版を逆順に読みます。発行時の予測、比較対象41件、作業時間の差2分は同じです。上記の分析試験で確認できます。実際の保存先や認可サービスには接続しません。
 
+## 複数の発行で日次予測の精度を比べる
+
+[Issue #10](https://github.com/susugadx/strait/issues/10) の予測を振り返るときは、標準の日次系列で発行ごとに[評価の一覧](next-study.md)を開き、使う評価版を一つずつ選びます。接続側で保持した一覧の `EvaluationChoice` を選択順に渡します。訂正後に旧版を選び直すこともできます。
+
+```python
+from strait_analysis.holdout import evaluate_holdout
+
+report = evaluate_holdout(scope, series, (first_choice, second_choice), now=now, read=read)
+for period in report.periods:
+    print(period.accuracy.scored_days, period.accuracy.unscored_reasons)
+    print(period.baseline_reused_days, period.candidate_reused_days)
+if report.holdout is not None and report.holdout.scored_days:
+    print(report.holdout.baseline_mae, report.holdout.candidate_mae)
+```
+
+接続側は対象の `Scope` と `Series`、本人の選択、現在時刻を確定し、すべての発行と評価について現在の読取・集計の許可と期限を同じ時点で確認します。集計できない場合も `read` は `None` を返します。閲覧の許可だけで集計や学習には進めません。各版の正本を再照会し、同じ発行から複数選んだ場合、範囲や系列・手法の不一致、一覧取得後の内容の差し替え、撤回や期限切れがあれば、全体を `PermissionError` として個別の結果も返しません。
+
+- `rolling` は各発行時点で未知だった実績による成績です。評価期間の両端を含めて1日でも期間同士が重なれば、未採点の日でも `hold_reason` は `overlapping_periods` となり、総合値はどちらも `None` です。`periods` で個別の結果を確認できます。
+- `holdout` には、さらに選択した全期間をどの発行の訓練にも使っていない場合だけ同じ成績が入ります。例えば4日の実績を7日の発行で直近3日平均に使えば、7日の `candidate_reused_days` に4日が残り、`unused_for_training` は `False`、`holdout` は `None` です。基準も `baseline_reused_days` で確認できます。各手法の `training_observations` の日付で調べるため、欠測日の後着や訂正版、採点できなかった発行の訓練も含みます。選択外の発行や手法選び・調整への利用は判定できません。
+- 各期間の `accuracy` と総合値には、予定・採点・未採点の日数と未採点理由別の日数が入ります。発行と同時の評価は `at_issue`、その後の評価で予測がなければ `forecast_unavailable` です。予測があれば実測0件も採点し、行なしは `no_observation`、推計・欠測・未取得・取得失敗は日次の状態で区別します。`training_provisional` と `actuals_provisional` は採点に使った訓練と実績の暫定状態を分けて示します。採点0日なら両方の状態、MAE と優劣を示す `comparison` は `None` です。
+- `daily_scores` の同じ実測日に対する絶対誤差を分数で合計し、採点日数で割ります。[架空の試験](../analysis/tests/test_holdout.py)では、1日間の MAE が基準10・候補0、別の3日間が基準0・候補19/3です。各期間を同じ重みで平均すると候補が良く見えますが、4日間の MAE は基準5/2・候補19/4で基準の誤差が小さくなります。
+
+発行と評価の版は各期間の `evaluation.key`、実績と実施記録の出典は `evaluation.review`、業務成果・処理費・時間・手直し回数は `evaluation.facts` で確認します。重複の有無を判断できないため、これらの業務記録は合算しません。上記の分析試験では架空の保存先を使います。実際の認可や保存先への接続、手法の自動採用は含みません。
+
 ## 施策前後の実績ファイルを比較する
 
 [ファイルによる取込](file-metrics.md)では、期間が異なる原本ごとに別の出典 ID を使います。[ファイルからの評価](../analysis/strait_analysis/file_effects.py)では、同じ対象・同じ媒体の検索クリック数またはページ表示数を、発行時に決めた期間で比較できます。検索クリック数やページ表示数から実際の予約件数は分かりません。
