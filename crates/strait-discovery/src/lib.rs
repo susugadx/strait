@@ -1,5 +1,6 @@
 //! 同じ仕事の登録情報と観測から、地域・業種に合う比較候補を組み立てる。
 
+pub mod budget;
 pub mod directory;
 pub mod monitoring;
 pub mod sales;
