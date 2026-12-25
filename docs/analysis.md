@@ -27,6 +27,61 @@
 
 観測期間は発行日の前日までとし、評価期間は発行時刻以降で最初の UTC 午前0時から始めます。例えば5月1〜3日の実測が4日午前0時に揃い、その場で発行すれば4日から評価します。4日午前1時に揃って発行した場合は、すでに始まった4日を飛ばして5日から評価します。どちらも4日以降の実測や発行後の訂正を訓練には使いません。各手法は評価期間の全日に同じ値を使い、評価期間の値で更新しません。予測値は入力された数の比（`Fraction`）で保持し、採点前に丸めません。平均・中央値・母標準偏差、平均絶対誤差、需要比、クリック試算が浮動小数点の範囲を超えるか、ゼロに丸められるほど絶対値が小さな非ゼロの値になる場合は `ValueError` とします。将来日数が暦の上限を超える場合も受け付けません。後から利用できるようになった訓練期間の訂正は発行時の入力を変えません。採点時点を変えると実績の訂正版を使って再採点でき、発行時と採点時の両方の出典版が結果に残ります。発行する前に観測期間と評価期間を決め、評価の結果を見て調整した期間は次の評価に使わないでください。
 
+## 検索語とページを選んでクリック率の変化を分ける
+
+[検索実績の5列ファイル](search-performance.md)で、各組のクリック率（CTR）が上がっても、表示の多い組が入れ替わると選択計の率は下がることがあります。次の架空例を `analysis` で Python 3.12 から実行できます。
+
+```python
+from datetime import UTC, datetime
+from strait_analysis import Period, Scope
+from strait_analysis.file_metrics import FilePermission, FileReport
+from strait_analysis.search_files import SearchFileAccess, parse_search_file
+from strait_analysis.search_mix import compare_search_mix
+
+def at(day):
+    return datetime(2026, 5, day, tzinfo=UTC)
+
+scope = Scope("架空事業", "自社集客", "架空教室", "JP")
+report = FileReport(scope, "架空サイト", "search_console",
+                    Period(at(1).date(), at(2).date()), "架空の原本")
+
+def allowed(target, operation):
+    # この架空例だけの模擬許可
+    if target == report and operation in ("import", "read"):
+        return SearchFileAccess(FilePermission(report, operation, at(4), at(5)), "架空条件")
+
+text = """day,query,page,search_clicks,search_impressions
+2026-05-01,甲,/a,90,900
+2026-05-01,乙,/b,1,100
+2026-05-02,甲,/a,11,100
+2026-05-02,乙,/b,18,900
+"""
+file = parse_search_file(report, text, revision=1, acquired_at=at(3), available_at=at(3),
+                         finality="final", now=at(4), allowed=allowed)
+mix = compare_search_mix(
+    report, [file], pairs=[("甲", "/a"), ("乙", "/b")],
+    before=Period(at(1).date(), at(1).date()), after=Period(at(2).date(), at(2).date()),
+    as_of=at(4), now=at(4), allowed=allowed,
+)
+print(mix.selected_before.ctr, mix.selected_after.ctr, mix.ctr_delta, mix.reversal)
+print(mix.contribution)
+for item in mix.items:
+    print(item.comparison.series.term, item.comparison.ctr_delta, item.contribution)
+```
+
+甲は10%から11%、乙は1%から2%に上がります。選んだ2組ではクリック計を表示計で割ると9.1%から2.9%に下がります。サイト全体の総計や別の組は含みません。各組の前期率を固定して表示の構成比だけを後期に替えた場合の率は1.9%です。次の寄与はこの仮定に基づく内訳で、変化の原因は断定できません。
+
+| 寄与（ポイント） | 甲 | 乙 | 選択計 |
+| --- | ---: | ---: | ---: |
+| 表示配分 `allocation`（後期と前期の表示構成比の差 × 前期率） | −8 | +0.8 | −7.2 |
+| 組内 `within`（後期の表示構成比 × 組の率差） | +0.1 | +0.9 | +1 |
+
+率と寄与は丸めず `Fraction` で返します。各寄与を合計すると選択計の率差 `ctr_delta`（この例では−6.2ポイント）に一致します。全組が上昇して選択計が低下したとき、またはその逆のときだけ `reversal` が真になります。
+
+- 重複のない検索語とページの組を1組以上指定します。同じ対象・取得条件で現在の許可を確認し、原本全体から1版を選びます。再確認時は `evidence=mix.origin.evidence` で版を指定できます。各組の `comparison` に比較時点や日ごとの根拠が残ります。
+- 利用可能な版がない場合は `None` です。版を指定して読めない場合はエラーになります。確認済みの空版でも `origin` は残り、消えた行は旧版やゼロで補いません。
+- 欠測や未確定があれば該当する期間・指標の計を保留し、確認できた件数は残します。確定した0クリック・0表示の組を含む場合も、他の組に表示があり、全組の件数がそろえば選択計の率を出せます。表示0でクリックがある日はその期の率を保留します。どれかの組の期間率が求まらない場合、寄与と逆転の判定は `None` です。
+
 ## 架空データで比較する
 
 リポジトリの `analysis` ディレクトリで Python 3.12 を使います。

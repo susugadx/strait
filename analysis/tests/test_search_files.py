@@ -6,7 +6,10 @@ import unittest
 
 from strait_analysis.file_metrics import FilePermission, FileReport, parse_file_report, read_file_report
 from strait_analysis.observations import Evidence, Period, Scope
-from strait_analysis.search_files import SearchFileAccess, compare_search_file, parse_search_file
+from strait_analysis.search_files import (
+    RetainedSearchFile, SearchFileAccess, compare_search_file, parse_search_file, reopen_search_file,
+)
+from strait_analysis.search_mix import compare_search_mix, reopen_search_mix
 
 
 def at(day):
@@ -43,6 +46,82 @@ def compare(history, **changes):
     options = dict(query="練習,予約", page="/lesson", before=BEFORE, after=AFTER,
                    as_of=at(10), now=at(10), allowed=access)
     return compare_search_file(REPORT, history, **(options | changes))
+
+
+def saved_comparisons(revision):
+    single = compare([revision], as_of=at(6))
+    mix = compare_search_mix(
+        REPORT, [revision], pairs=(("練習,予約", "/lesson"), ("練習,予約", "/other")),
+        before=BEFORE, after=AFTER, as_of=at(6), now=at(10), allowed=access,
+    )
+    return ((reopen_search_file, single), (reopen_search_mix, mix))
+
+
+class ReopenSearchTests(unittest.TestCase):
+    def test_only_the_saved_revision_is_requested_after_current_access(self):
+        old = parse(CSV.replace("8,40", ",40"))
+        corrected = parse(revision=2, acquired_at=at(7), available_at=at(8))
+        self.assertEqual(compare([old, corrected]).comparison.after.click_count, 8)
+        for reopen, saved in saved_comparisons(old):
+            calls = []
+
+            def grant(report, operation):
+                calls.append((report, operation))
+                return access(report, operation)
+
+            def read(origin):
+                calls.append(origin)
+                return RetainedSearchFile(old.imported.origin, at(11), old)
+
+            restored = reopen(REPORT, saved, now=at(10), allowed=grant, read=read)
+            self.assertEqual(calls, [(REPORT, "read"), old.imported.origin])
+            self.assertEqual(restored, saved)
+            self.assertIsNot(restored, saved)
+            result = restored.comparison if reopen is reopen_search_file else restored.items[0].comparison
+            self.assertEqual(result.as_of, at(6))
+            self.assertEqual(result.after.days[0].click_count, 0)
+            self.assertEqual(result.after.days[1].clicks.state, "missing")
+
+    def test_scope_and_current_conditions_precede_any_revision_request(self):
+        def untouched(origin):
+            self.fail("read a revision before confirming the current scope")
+
+        other = replace(REPORT, scope=replace(REPORT.scope, work_id="別の仕事"))
+        for reopen, saved in saved_comparisons(parse()):
+            for report in (other, replace(REPORT, target_id="別の対象")):
+                with self.assertRaises(ValueError):
+                    reopen(report, saved, now=at(10), allowed=access, read=untouched)
+            for grant in (None, access(REPORT, "read").permission,
+                          replace(access(REPORT, "read"), coverage_id="変更後の条件")):
+                with self.assertRaises(PermissionError):
+                    reopen(REPORT, saved, now=at(10), allowed=lambda *_: grant, read=untouched)
+
+    def test_renewed_permission_does_not_extend_a_revision_deadline(self):
+        old = parse()
+        newer = parse(revision=2)
+        for reopen, saved in saved_comparisons(old):
+            for deadline in (None, at(9), at(10)):
+                retained = RetainedSearchFile(saved.origin, deadline, old)
+                with self.assertRaises(PermissionError):
+                    reopen(REPORT, saved, now=at(10), allowed=access, read=lambda _: retained)
+            wrong_deadline = RetainedSearchFile(newer.imported.origin, at(20), old)
+            with self.assertRaises(ValueError):
+                reopen(REPORT, saved, now=at(10), allowed=access, read=lambda _: wrong_deadline)
+
+    def test_missing_or_changed_revision_cannot_replace_the_saved_result(self):
+        old = parse()
+        changed = (
+            parse(revision=2), parse(acquired_at=at(6)), parse(available_at=at(7)),
+            parse(allowed=lambda *args: replace(access(*args), coverage_id="別の条件")),
+            parse(CSV.replace("/lesson,0,0", "/lesson,,0")), parse(CSV.replace("8,40", "7,40")),
+        )
+        for reopen, saved in saved_comparisons(old):
+            with self.assertRaises(ValueError):
+                reopen(REPORT, saved, now=at(10), allowed=access, read=lambda _: None)
+            for other in changed:
+                retained = RetainedSearchFile(saved.origin, at(11), other)
+                with self.assertRaises(ValueError):
+                    reopen(REPORT, saved, now=at(10), allowed=access, read=lambda _: retained)
 
 
 class SearchFileTests(unittest.TestCase):
@@ -149,6 +228,40 @@ class SearchFileTests(unittest.TestCase):
             replace(original, pairs=original.pairs[1:])
         corrected = parse(HEADER + OTHER, revision=2)
         self.assertIsNone(compare([original, corrected]).comparison.after.click_count)
+
+    def test_same_size_restoration_must_match_the_imported_observations(self):
+        original = parse()
+        self.assertNotIn("練習,予約", repr(original.imported))
+        self.assertNotIn("/lesson", repr(original.imported))
+        for change, rows in (
+            ("clicks", parse(CSV.replace("8,40", "7,40"))),
+            ("impressions", parse(CSV.replace("8,40", "8,41"))),
+            ("missing clicks", parse(CSV.replace("/lesson,0,0", "/lesson,,0"))),
+            ("missing impressions", parse(CSV.replace("/lesson,0,0", "/lesson,0,"))),
+            ("query", parse(CSV.replace("別の検索", "他の検索"))),
+            ("page", parse(CSV.replace("/other", "/another"))),
+            ("day", parse(CSV.replace("05-02,別の検索", "05-03,別の検索"))),
+            ("finality", parse(finality="provisional")),
+        ):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "original import"):
+                replace(original, pairs=rows.pairs)
+
+    def test_pinned_single_and_multiple_pairs_use_the_restored_version_before_correction(self):
+        original = parse()
+        same = parse(HEADER + OTHER + BODY.replace("8,40", "008,040"))
+        restored = replace(original, pairs=same.pairs[::-1])
+        corrected = parse(CSV.replace("8,40", "7,40"), revision=2, available_at=at(8))
+        history = [corrected, restored, same]
+        for evidence, expected in ((original.evidence, 8), (None, 7)):
+            single = compare(history, evidence=evidence)
+            mix = compare_search_mix(
+                REPORT, history, pairs=(("練習,予約", "/lesson"), ("練習,予約", "/other")),
+                before=BEFORE, after=AFTER, as_of=at(10), now=at(10), allowed=access, evidence=evidence,
+            )
+            self.assertEqual(single.comparison.after.click_count, expected)
+            self.assertEqual(mix.origin, single.origin)
+            self.assertEqual(mix.items[0].comparison, single.comparison)
+            self.assertEqual(mix.items[1].comparison.before.days[0].click_count, 70)
 
     def test_zero_rows_require_positive_confirmation_and_a_valid_header(self):
         for invalid in ("", "\n", "day,query,page\n", HEADER + ",,,,", CSV):
