@@ -62,13 +62,22 @@ CREATE VIEW strait_lab.eligible_selection_items AS
                   = (r.business_id,r.purpose,r.work_id,r.run_id))
         ORDER BY r.recorded_at DESC,r.run_id DESC LIMIT 1
     ) latest
-    JOIN strait.work_candidate_evidence e
-      ON (e.business_id,e.purpose,e.work_id,e.run_id)
+    -- 統計のない取込直後も候補ごとに出典を照合する。OFFSET 0 で結合を内側に保つ。
+    JOIN strait.work_candidates c
+      ON (c.business_id,c.purpose,c.work_id,c.run_id)
        = (v.business_id,'sales',v.work_id,latest.run_id)
+     AND c.region=v.region AND c.industry=v.industry
+    CROSS JOIN LATERAL (
+        SELECT x.candidate_id,x.run_id,x.source_id,x.source_revision
+        FROM strait.work_candidate_evidence x
+        WHERE (x.business_id,x.purpose,x.work_id,x.candidate_id,x.run_id)
+            = (c.business_id,c.purpose,c.work_id,c.candidate_id,c.run_id)
+          AND x.source_count=1
+        OFFSET 0
+    ) e
     JOIN strait_lab.selection_grants g
       ON (g.actor_id,g.business_id,g.work_id,g.source_id,g.source_revision)
        = (v.actor_id,v.business_id,v.work_id,e.source_id,e.source_revision)
-    WHERE e.source_count=1 AND e.region=v.region AND e.industry=v.industry
     FOR SHARE OF g;
 
 -- 再送は受付時の Web の両許可まで、再開と完了は対象ごとの資料許諾まで照合する。
@@ -151,6 +160,29 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, strait_lab, pg_temp 
     FROM pending_selection_items WHERE batch_id=p_batch
 $$;
 
+-- 名前だけを追加する。候補や出典を外から指定させず、既存関数が許した組に限定する。
+-- 対応が欠けた行も残す。HTTP 側で NULL を検出し、部分的な一覧を返さない。
+CREATE FUNCTION strait_lab.selection_display(p_id uuid,p_pending boolean)
+RETURNS TABLE(candidate_id uuid,run_id uuid,source_id uuid,source_revision integer,display_name text)
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, strait_lab, pg_temp AS $$
+    WITH permitted AS (
+        SELECT * FROM selection_members(p_id) WHERE NOT p_pending
+        UNION ALL
+        SELECT * FROM pending_selection(p_id) WHERE p_pending
+    )
+    SELECT m.candidate_id,m.run_id,m.source_id,m.source_revision,e.display_name
+    FROM permitted m
+    CROSS JOIN research_access() a
+    -- 全候補との組合せを避け、許可済みの候補と版ごとに照合する。
+    LEFT JOIN LATERAL (
+        SELECT x.display_name FROM strait.work_candidate_evidence x
+        WHERE (x.business_id,x.purpose,x.work_id,x.candidate_id,x.run_id,x.source_id,x.source_revision)
+            = (a.business_id,'sales',a.work_id,m.candidate_id,m.run_id,m.source_id,m.source_revision)
+          AND x.source_count=1
+        OFFSET 0
+    ) e ON true
+$$;
+
 CREATE FUNCTION strait_lab.finish_selection(p_batch uuid,p_candidate uuid)
 RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, strait_lab, pg_temp AS $$
 BEGIN
@@ -165,8 +197,8 @@ $$;
 
 REVOKE ALL ON FUNCTION strait_lab.save_selection(uuid,text,text), strait_lab.selection_members(uuid),
     strait_lab.freeze_selection(uuid,uuid,uuid[]), strait_lab.pending_selection(uuid),
-    strait_lab.finish_selection(uuid,uuid) FROM PUBLIC;
+    strait_lab.finish_selection(uuid,uuid), strait_lab.selection_display(uuid,boolean) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION strait_lab.save_selection(uuid,text,text), strait_lab.selection_members(uuid),
     strait_lab.freeze_selection(uuid,uuid,uuid[]), strait_lab.pending_selection(uuid),
-    strait_lab.finish_selection(uuid,uuid) TO strait_app;
+    strait_lab.finish_selection(uuid,uuid), strait_lab.selection_display(uuid,boolean) TO strait_app;
 COMMIT;
