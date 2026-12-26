@@ -1,9 +1,9 @@
 """1つの隔離 DB で、ブラウザーから3業務の保存版を開き直す。"""
-import os
 from pathlib import Path
 from subprocess import PIPE, Popen
 import sys
 
+from browser_env import browser_env
 from browser_steps import expect
 from revisit import advance_example, prepare, select_work
 from folio import save
@@ -58,9 +58,8 @@ def exercise(lab):
         DELETE FROM strait_lab.action_grants;
         DELETE FROM strait.work_grants WHERE entry='web' AND operation='save_draft';
     """)
-    env = {key: os.environ[key] for key in ("PATH", "STRAIT_PLAYWRIGHT", "STRAIT_CHROMIUM") if key in os.environ}
     with Popen(["node", str(Path(__file__).with_name("return_visit.mjs"))],
-               env=env, stdin=PIPE, stdout=PIPE, encoding="utf-8") as browser:
+               env=browser_env(), stdin=PIPE, stdout=PIPE, encoding="utf-8") as browser:
         try:
             for purpose in PURPOSES:
                 with select_work(lab, purpose).http() as web:

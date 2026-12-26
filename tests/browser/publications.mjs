@@ -1,9 +1,8 @@
 // 一時キーは Python から標準入力で受け取り、ファイルやログに残さない。
 import assert from 'node:assert/strict';
 import { createInterface } from 'node:readline';
-import { createRequire } from 'node:module';
+import { launchChromium } from './chromium.mjs';
 
-const { chromium } = createRequire(import.meta.url)(process.env.STRAIT_PLAYWRIGHT ?? 'playwright-core');
 const input = createInterface({ input: process.stdin })[Symbol.asyncIterator]();
 async function checkpoint(event) {
   console.log(event);
@@ -32,7 +31,7 @@ const errors = [];
 let lostResponses = 0;
 let nextPublicationPost;
 
-const browser = await chromium.launch({ executablePath: process.env.STRAIT_CHROMIUM });
+const browser = await launchChromium();
 
 async function open(width, session, loseFirstSave) {
   const { origin, token } = session;

@@ -4,7 +4,9 @@ Laravel Rust の API プロセスで `GET /health` を確認できます。ワ�
 
 ## 必要な環境
 
-この手順は WSL 2 上の Ubuntu 24.04（x86_64、GCC 13、標準のビルド設定）で確認しました。Ubuntu のシェルで Git、rustup とビルドツール（`build-essential`）を使います。この構成では CMake を使用していません。異なるプラットフォームや設定では [AWS-LC のビルド要件](https://aws.github.io/aws-lc-rs/)も確認してください。
+Windows x64 では [PowerShell での検査](windows-checks.md)から、ビルド、隔離 DB、実ブラウザー、公開前検査へ進めます。
+
+以下の Bash の手順は WSL 2 上の Ubuntu 24.04（x86_64、GCC 13、標準のビルド設定）で確認しました。Ubuntu のシェルで Git、rustup とビルドツール（`build-essential`）を使います。この構成では CMake を使用していません。異なるプラットフォームや設定では [AWS-LC のビルド要件](https://aws.github.io/aws-lc-rs/)も確認してください。
 
 初回は Rust と依存の取得にネット接続が必要です。Rust 1.99.0 と rustfmt は [`rust-toolchain.toml`](../rust-toolchain.toml) で指定し、Laravel Rust 0.4.0 と依存の組み合わせは [`server/Cargo.lock`](../server/Cargo.lock) で固定します。この段階は DB、Redis、Docker、`.env`、認証情報を用意せずに試せます。
 
@@ -57,6 +59,32 @@ python -B tests/local/test_pipe_lines.py -v
 ```
 
 架空の子プロセスだけで、連続した合図、先読みと応答の順序、改行が届かない場合の期限切れ、途中終了を確認します。実際の HTTP 起動では15秒、ブラウザーの合図では45秒以内に改行まで届くことを求めます。起動 URL と合図は改行を除いて最大4096文字です。実 DB と実ブラウザーの検査は[営業](sales.md)と[Web](web.md)の手順で別に行います。
+
+### Windows で実ブラウザーの試験を起動する
+
+[Web のビルドと実ブラウザー試験](web.md#実ブラウザーでの回帰試験)と[Windows の隔離 DB](windows-local.md)の準備を済ませます。Node.js、Python 3.12、PostgreSQL 16.15 のコマンドを使える通常権限の PowerShell を試験専用に開き、リポジトリのルートから実行します。外部接続やデバッグの設定、実サービスの資格情報は持ち込まないでください。ブラウザーは Playwright Core に対応する公式の試験用 Chrome Headless Shell を用意し、サンドボックスを有効にしたまま使います。
+
+試行ごとに、本人だけが使えるローカルの一時領域に新しい空フォルダーを用意します。リポジトリや普段のプロファイルの外に置き、親を含めリンクを経由せず、隔離 DB 用に ASCII 文字だけの絶対パスを使います。次は架空の顧客報告を CSV・PNG に保存する試験の例です。入力はすべて絶対パスです。
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$folder = Get-Item -LiteralPath (Read-Host '試行専用の空フォルダー')
+if (-not $folder.PSIsContainer -or $folder.FullName -match '[^\x00-\x7F]' -or
+    (Get-ChildItem -LiteralPath $folder.FullName -Force)) {
+    throw '試行専用の空フォルダーを確認してください'
+}
+$env:STRAIT_BROWSER_TEMP = $folder.FullName
+$env:TMPDIR = $env:TEMP = $env:TMP = $folder.FullName
+$env:STRAIT_PLAYWRIGHT = Read-Host 'playwright-core のディレクトリ'
+$env:STRAIT_CHROMIUM = Read-Host '試験用 chrome-headless-shell.exe'
+$bin = Get-Item -LiteralPath (Read-Host 'ビルドしたサーバーと MCP の実行ファイルがあるディレクトリ')
+python -B -X utf8 tests/browser/exports.py $bin.FullName
+if ($LASTEXITCODE -ne 0) { throw 'ブラウザー試験に失敗しました' }
+```
+
+Python とサーバーはリポジトリのルートで動きます。Windows の[起動処理](../tests/browser/chromium.mjs)は、専用の Node.js 子プロセスの作業先を上の一時領域に移してから Playwright を読み込みます。失敗しても終了まで戻さないため、共有の Node.js プロセスから呼び出さないでください。Linux では作業先を変更しません。
+
+ダウンロード時に一時領域の下に `Microsoft\Windows\Caches` や、文字どおり `%SystemDrive%` で始まる相対パスのキャッシュが残ることがあります。試験の成否にかかわらず、DB とブラウザーを含む子プロセスの終了を確認し、今回作成した専用領域とその中の生成物だけを回収します。環境変数を展開してシステム側のキャッシュを消さないでください。所有者や実体、使用状況が不明なものは残して確認します。
 
 ## 公開前に確認する
 

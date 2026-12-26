@@ -1,9 +1,8 @@
 // 一時キーは標準入力から受け取り、Markdown ファイルはストリームで照合する。
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
+import { launchChromium } from './chromium.mjs';
 import { createInterface } from 'node:readline';
 
-const { chromium } = createRequire(import.meta.url)(process.env.STRAIT_PLAYWRIGHT ?? 'playwright-core');
 const input = createInterface({ input: process.stdin })[Symbol.asyncIterator]();
 
 async function checkpoint(event) {
@@ -340,9 +339,7 @@ async function exercise(browser, initial) {
 }
 
 const initial = await checkpoint('open');
-const browser = await chromium.launch({
-  executablePath: process.env.STRAIT_CHROMIUM, args: ['--disable-background-networking'],
-});
+const browser = await launchChromium(['--disable-background-networking']);
 try {
   await exercise(browser, initial);
 } catch (error) {

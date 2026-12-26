@@ -1,9 +1,8 @@
 // 一時キーは標準入力から受け取り、保存した Markdown はストリームで読む。
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
+import { launchChromium } from './chromium.mjs';
 import { createInterface } from 'node:readline';
 
-const { chromium } = createRequire(import.meta.url)(process.env.STRAIT_PLAYWRIGHT ?? 'playwright-core');
 const input = createInterface({ input: process.stdin })[Symbol.asyncIterator]();
 
 async function checkpoint(event) {
@@ -133,9 +132,7 @@ async function switchDuringRead(page, initial, action, next) {
   assert.equal(await page.getByTestId('manuscript-content').count(), 0, '切替前の応答が表示されました');
 }
 
-const browser = await chromium.launch({
-  executablePath: process.env.STRAIT_CHROMIUM, args: ['--disable-background-networking'],
-});
+const browser = await launchChromium(['--disable-background-networking']);
 try {
   const initial = await checkpoint('open');
   const { original, revised, site, social } = initial.versions;

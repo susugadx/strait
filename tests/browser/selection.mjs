@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
+import { launchChromium } from './chromium.mjs';
 import { createInterface } from 'node:readline';
 
-const { chromium } = createRequire(import.meta.url)(process.env.STRAIT_PLAYWRIGHT ?? 'playwright-core');
 const input = createInterface({ input: process.stdin })[Symbol.asyncIterator]();
 async function checkpoint(event) {
   console.log(event);
@@ -450,9 +449,7 @@ async function exercise(browser) {
   assert.deepEqual(errors, []);
 }
 
-const browser = await chromium.launch({
-  executablePath: process.env.STRAIT_CHROMIUM, args: ['--no-proxy-server', '--disable-background-networking'],
-});
+const browser = await launchChromium(['--no-proxy-server', '--disable-background-networking']);
 try {
   await exercise(browser);
 } finally {

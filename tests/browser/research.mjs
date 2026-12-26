@@ -1,9 +1,8 @@
 // テスト用の一時キーは標準入力でのみ受け取る。
 import assert from 'node:assert/strict';
 import { createInterface } from 'node:readline';
-import { createRequire } from 'node:module';
+import { launchChromium } from './chromium.mjs';
 
-const { chromium } = createRequire(import.meta.url)(process.env.STRAIT_PLAYWRIGHT ?? 'playwright-core');
 const input = createInterface({ input: process.stdin })[Symbol.asyncIterator]();
 async function checkpoint(event) {
   console.log(event);
@@ -12,7 +11,7 @@ async function checkpoint(event) {
   return JSON.parse(value);
 }
 
-const browser = await chromium.launch({ executablePath: process.env.STRAIT_CHROMIUM, args: ['--no-proxy-server'] });
+const browser = await launchChromium(['--no-proxy-server']);
 const requests = [];
 const lookups = [];
 const unexpectedRequests = [];

@@ -1,10 +1,9 @@
 // 隔離環境の一時キーは標準入力から受け取る。
 import assert from 'node:assert/strict';
 import { savePageDetails } from './file_period.mjs';
-import { createRequire } from 'node:module';
+import { launchChromium } from './chromium.mjs';
 import { createInterface } from 'node:readline';
 
-const { chromium } = createRequire(import.meta.url)(process.env.STRAIT_PLAYWRIGHT ?? 'playwright-core');
 const input = createInterface({ input: process.stdin })[Symbol.asyncIterator]();
 const reportPath = '/api/file-report';
 const [first, second, third] = ['2020-01-01', '2020-01-02', '2020-01-03'];
@@ -635,9 +634,7 @@ async function checkFileReport(browser) {
   await context.close();
 }
 
-const browser = await chromium.launch({
-  executablePath: process.env.STRAIT_CHROMIUM, args: ['--disable-background-networking', '--no-proxy-server'],
-});
+const browser = await launchChromium(['--disable-background-networking', '--no-proxy-server']);
 try {
   await checkFileReport(browser);
 } finally {

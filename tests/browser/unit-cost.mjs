@@ -1,10 +1,9 @@
 // 一時キーは標準入力から受け取り、ファイルやログに残さない。
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
+import { launchChromium } from './chromium.mjs';
 import { createInterface } from 'node:readline';
 import { unitDownloads } from './unit-download.mjs';
 
-const { chromium } = createRequire(import.meta.url)(process.env.STRAIT_PLAYWRIGHT ?? 'playwright-core');
 const input = createInterface({ input: process.stdin })[Symbol.asyncIterator]();
 const format = new Intl.NumberFormat('ja-JP');
 const labels = { final: '確定', provisional: '暫定' };
@@ -90,7 +89,7 @@ async function checkUnitCost(page, { result, cost, receptions }) {
   await widthFits(page);
 }
 
-const browser = await chromium.launch({ executablePath: process.env.STRAIT_CHROMIUM });
+const browser = await launchChromium();
 try {
   const { origin, token, legacy, fields, scope, before } = await checkpoint('open');
   const context = await browser.newContext({
