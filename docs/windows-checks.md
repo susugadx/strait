@@ -8,7 +8,7 @@ Windows x64 で、WSL を起動せずに架空データを使う手順です。�
 
 - Visual Studio 2022 Build Tools の C++ ツールと Windows SDK を使います。x64 用の開発環境でコンパイラ、リンカー、ヘッダーとライブラリをそろえます。検査に使った組み合わせは MSVC 14.44.35207 と Windows SDK 10.0.26100.0 です。
 - [Rust 1.99.0 と rustfmt](../rust-toolchain.toml) は `x86_64-pc-windows-msvc` 用、Python は 3.12 を用意します。初回のツールと依存の取得には通信が必要です。以下の Rust 検査は各 `Cargo.lock` の対象依存を既に用意した環境で行います。
-- ビルド後に DLL 不足や形式不一致で起動できない場合は、まず Microsoft の Visual C++ 再頒布可能パッケージの x64 版と標準のインストール状態を確認します。出所不明の DLL や別の製品の DLL はコピーしません。新規環境での導入から検査までの通し確認は未完了です。
+- 標準の Microsoft Visual C++ 再頒布可能パッケージの x64 版で起動できれば、そのまま進めます。DLL 不足や形式不一致は[起動できないときの切り分け](windows-runtime.md)を参照してください。新規環境での導入から検査までの通し確認は未完了です。
 
 ```powershell
 $ErrorActionPreference = 'Stop'
@@ -52,6 +52,8 @@ foreach ($name in 'strait-api','strait-worker','strait-local','strait-mcp') {
     if (-not (Test-Path -LiteralPath (Join-Path $bin "$name.exe") -PathType Leaf)) { throw "未生成 $name" }
 }
 ```
+
+4本の起動に x64 ランタイムが必要で標準環境では使えない場合だけ、[試行専用の配置](windows-runtime.md)で `$bin` を切り替えます。以降の業務試験と実ブラウザーにも同じ場所を指定します。
 
 サーバーの試験では HTTP の 200・404・400 と、[引数なしのワーカー](../server/tests/worker.rs)がキュー未実装を通知して終了値 1 を返すことを確認します。API を手動で確かめる場合は次を実行し、別の PowerShell から `Invoke-WebRequest -NoProxy http://127.0.0.1:8000/health` で 200 と `Application up` を確認します。起動した画面で Ctrl+C を押し、自分の API を終了してから次に進みます。
 
