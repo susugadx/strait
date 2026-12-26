@@ -98,27 +98,13 @@ foreach ($tool in 'postgres','initdb','pg_ctl','psql','pg_dump','pg_restore') {
 }
 ```
 
-6本とも 16.15 であることを確認してから、[CI](../.github/workflows/server.yml) と同じ順に実行します。3本はディレクトリ引数なし、専用 MCP の4本を含む残り29本は今回の `$bin` を渡します。
+6本とも 16.15 であることを確認してから、[CI](../.github/workflows/server.yml) と同じ順に実行します。
 
 ```powershell
-$cases = @(
-    'local/sales', 'local/selection', 'local/discover', 'local/directory',
-    'local/folio', 'local/unit_cost', 'local/file_reports', 'local/file_read',
-    'local/exploration', 'local/intake_store', 'local/intake', 'local/intake_history',
-    'local/publication_store', 'local/published', 'local/publication_recovery', 'local/action_store',
-    'local/actions', 'local/outcome_store', 'local/outcomes', 'local/outcome_review',
-    'local/recovery', 'local/research', 'local/resume', 'local/worker',
-    'local/receipt', 'local/mcp_grants', 'mcp/drafts', 'local/contact_issuance',
-    'mcp/recording', 'mcp/sales', 'mcp/publications', 'local/revisit_test'
-)
-foreach ($case in $cases) {
-    $options = @('-B','-X','utf8',"tests/$case.py")
-    if ($case -notin 'local/file_reports','local/intake_store','local/publication_store') { $options += $bin }
-    Invoke-StraitNative python.exe $options
-}
+Invoke-StraitNative python.exe @('-B','-X','utf8','tests/checks/local_suite.py',$bin,'--progress')
 ```
 
-各試験の `PASS` と、[復旧](recovery.md)時の復元結果、終了後の回収を確認します。停止や所有者が不明なら後続を止め、[終了時の確認](windows-local.md#復旧と終了の確認)に従います。
+[進捗と集計の読み方・単独実行](checks.md)に従い、終了値 0 と最終集計の `ok: true`、終了後の回収を確認します。停止や所有者が不明なら後続を止め、[終了時の確認](windows-local.md#復旧と終了の確認)に従います。
 
 ## 5. 別に確認する項目
 
