@@ -1,9 +1,8 @@
 // 一時キーは試験用の標準入力から受け取り、出力やファイルに残さない。
 import assert from 'node:assert/strict';
 import { createInterface } from 'node:readline';
-import { createRequire } from 'node:module';
+import { launchChromium } from './chromium.mjs';
 
-const { chromium } = createRequire(import.meta.url)(process.env.STRAIT_PLAYWRIGHT ?? 'playwright-core');
 const input = createInterface({ input: process.stdin })[Symbol.asyncIterator]();
 async function checkpoint(event) {
   console.log(event);
@@ -81,7 +80,7 @@ async function checkSelection(page, { purpose, sources, fields }, latest) {
     '狭い画面で横にはみ出しています');
 }
 
-const browser = await chromium.launch({ executablePath: process.env.STRAIT_CHROMIUM, args: ['--no-proxy-server'] });
+const browser = await launchChromium(['--no-proxy-server']);
 try {
   const context = await browser.newContext({
     viewport: { width: 375, height: 812 }, serviceWorkers: 'block',

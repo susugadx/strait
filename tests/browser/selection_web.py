@@ -1,10 +1,10 @@
 """使い捨ての営業の仕事で、最新の比較と当時の未完了分を開く。"""
 import argparse
-import os
 from pathlib import Path
 from subprocess import PIPE, Popen
 import sys
 
+from browser_env import browser_env
 from browser_steps import expect
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "local"))
@@ -38,9 +38,8 @@ def interact(lab, matching):
 
 
 def exercise(lab, matching):
-    env = {key: os.environ[key] for key in ("PATH", "STRAIT_PLAYWRIGHT", "STRAIT_CHROMIUM") if key in os.environ}
     with Popen(["node", str(Path(__file__).with_name("selection.mjs"))],
-               env=env, stdin=PIPE, stdout=PIPE, text=True) as browser:
+               env=browser_env(), stdin=PIPE, stdout=PIPE, text=True) as browser:
         try:
             expect(browser, "open", {"origin": lab.url, "token": lab.token,
                                      "chosen": example.expected(matching[:3], example.OLD_RUN)})

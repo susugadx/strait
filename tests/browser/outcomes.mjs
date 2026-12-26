@@ -1,9 +1,8 @@
 // 一時キーは Python から標準入力で受け取る。
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
+import { launchChromium } from './chromium.mjs';
 import { createInterface } from 'node:readline';
 
-const { chromium } = createRequire(import.meta.url)(process.env.STRAIT_PLAYWRIGHT ?? 'playwright-core');
 const input = createInterface({ input: process.stdin })[Symbol.asyncIterator]();
 
 async function checkpoint(event) {
@@ -331,7 +330,7 @@ async function exercise(page, { original, other, first, corrected_note }, writes
   assert.equal(writes.length, 5);
 }
 
-const browser = await chromium.launch({ executablePath: process.env.STRAIT_CHROMIUM });
+const browser = await launchChromium();
 try {
   const session = await checkpoint('open');
   const writes = [];

@@ -1,10 +1,9 @@
 // 一時キーは標準入力だけで受け取り、ファイルやログに残さない。
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
+import { launchChromium } from './chromium.mjs';
 import { createInterface } from 'node:readline';
 import { unitDownloads } from './unit-download.mjs';
 
-const { chromium } = createRequire(import.meta.url)(process.env.STRAIT_PLAYWRIGHT ?? 'playwright-core');
 const input = createInterface({ input: process.stdin })[Symbol.asyncIterator]();
 
 async function checkpoint(event) {
@@ -98,7 +97,7 @@ async function refresh(page) {
   await page.locator('#refresh:enabled').waitFor();
 }
 
-const browser = await chromium.launch({ executablePath: process.env.STRAIT_CHROMIUM });
+const browser = await launchChromium();
 try {
   const { origin, token, scope, before, fields } = await checkpoint('open');
   const context = await browser.newContext({

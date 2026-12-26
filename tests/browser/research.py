@@ -1,10 +1,10 @@
 """追加調査の受付と照会を、隔離したブラウザーと実ワーカーで確認する。"""
-import os
 from pathlib import Path
 from subprocess import PIPE, Popen
 import sys
 from uuid import UUID
 
+from browser_env import browser_env
 from browser_steps import expect
 
 # このファイルと同名の受付試験を、補助関数の参照元として優先する。
@@ -29,9 +29,8 @@ def change_period(lab, base, day):
 def exercise(lab):
     prepare_research(lab)
 
-    env = {key: os.environ[key] for key in ("PATH", "STRAIT_PLAYWRIGHT", "STRAIT_CHROMIUM") if key in os.environ}
     with lab.http(), Popen(["node", str(Path(__file__).with_name("research.mjs"))],
-                           env=env, stdin=PIPE, stdout=PIPE, text=True) as browser:
+                           env=browser_env(), stdin=PIPE, stdout=PIPE, text=True) as browser:
         try:
             expect(browser, "open", {"origin": lab.url, "token": lab.token, "scope": SCOPE})
             expect(browser, "response-lost")

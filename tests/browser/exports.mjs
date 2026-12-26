@@ -2,10 +2,9 @@
 import assert from 'node:assert/strict';
 import { comparePng, download } from './downloads.mjs';
 import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { launchChromium } from './chromium.mjs';
 import { createInterface } from 'node:readline';
 
-const { chromium } = createRequire(import.meta.url)(process.env.STRAIT_PLAYWRIGHT ?? 'playwright-core');
 const cells = ['before.events', 'before.receptions', 'after.events', 'after.receptions'];
 const reportFixtures = new URL('../../crates/strait-contract/tests/fixtures/report/', import.meta.url);
 function reportFixture(name) {
@@ -568,7 +567,7 @@ async function selectVersion(page, root, artifact, revision, expected) {
   return openPreview(root, expected, revision);
 }
 
-const browser = await chromium.launch({ executablePath: process.env.STRAIT_CHROMIUM });
+const browser = await launchChromium();
 try {
   const initial = await checkpoint('open');
   const context = await browser.newContext({ acceptDownloads: true, serviceWorkers: 'block' });

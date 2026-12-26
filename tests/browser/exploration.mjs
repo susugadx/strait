@@ -1,9 +1,8 @@
 // 権限のある架空の一時リンクを標準入力で受け取る。
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
+import { launchChromium } from './chromium.mjs';
 import { createInterface } from 'node:readline';
 
-const { chromium } = createRequire(import.meta.url)(process.env.STRAIT_PLAYWRIGHT ?? 'playwright-core');
 const input = createInterface({ input: process.stdin })[Symbol.asyncIterator]();
 
 async function checkpoint(stage) {
@@ -763,7 +762,7 @@ async function exercise(browser) {
   await context.close();
 }
 
-const browser = await chromium.launch({ executablePath: process.env.STRAIT_CHROMIUM });
+const browser = await launchChromium();
 try {
   await exercise(browser);
 } finally {

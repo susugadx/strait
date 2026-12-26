@@ -1,10 +1,9 @@
 // 期間の選択と日別の照合は、初回に読んだ版だけを使う。
 import assert from 'node:assert/strict';
 import { saveProvisionalViews, saveSearchComparison } from './file_period.mjs';
-import { createRequire } from 'node:module';
+import { launchChromium } from './chromium.mjs';
 import { createInterface } from 'node:readline';
 
-const { chromium } = createRequire(import.meta.url)(process.env.STRAIT_PLAYWRIGHT ?? 'playwright-core');
 const input = createInterface({ input: process.stdin })[Symbol.asyncIterator]();
 
 async function checkpoint(event) {
@@ -14,9 +13,7 @@ async function checkpoint(event) {
   return JSON.parse(value);
 }
 
-const browser = await chromium.launch({
-  executablePath: process.env.STRAIT_CHROMIUM, args: ['--disable-background-networking', '--no-proxy-server'],
-});
+const browser = await launchChromium(['--disable-background-networking', '--no-proxy-server']);
 try {
   const { origin, token, scope } = await checkpoint('open');
   const context = await browser.newContext({ viewport: { width: 375, height: 812 }, serviceWorkers: 'block' });
