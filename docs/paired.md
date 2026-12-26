@@ -68,4 +68,34 @@ assert pair.baseline.usage.edit_count == 0 and pair.candidate.usage.edit_count i
 
 `fact_mismatches` は不一致の項目数、`missing_evidence` と `unknown_evidence` はそれぞれ不足・未登録の根拠版の数を課題ごとに数えて合計します。`tasks_with_major_errors` は両側の重大性判定がそろった範囲で、重大な誤りがあった課題数を示します。同じ回答に複数の分類が付いても1問です。
 
+## 比較から外れた課題も含めて重大な誤りを確認する
+
+`summarize_comparison` の `baseline_review` と `candidate_review` は、予定した全課題を片側ずつ確認するための一覧です。条件違いや上限超過の回答も含め、各課題版は各側で次のどれか一つに入ります。各欄には課題版が予定順に並び、理由や分類の詳細は `pairs` で追えます。
+
+| 欄 | 対象 |
+| --- | --- |
+| `with_errors` | 人が重大な誤りを一つ以上記録した回答 |
+| `without_errors` | 人が判定し、重大な誤りがなかった回答 |
+| `unreviewed_answers` | 回答あり、重大性は未判定 |
+| `missing_answers` | 実行記録あり、回答なし |
+| `missing_runs` | 実行記録なし。未実行か記録漏れかは不明 |
+
+全予定数は `len(result.pairs)`、各側の判定済み件数は `reviewed_count`、そのうち重大な誤りがある課題数は `major_error_count` です。判定済みがなければ重大な誤りの件数は `None` です。自動照合の一致・不一致から重大性を推定しません。
+
+先ほどの例で、候補だけに人が重大な誤りを記録し、基準の実行記録が届かなかった場合を確認します。
+
+```python
+from strait_analysis.paired import summarize_comparison
+
+reviewed = replace(candidate, major_errors=frozenset({"未登録の根拠版を断定"}))
+result = summarize_comparison((Case(conditions, key),), (), (reviewed,))
+assert result.totals == ()
+assert result.baseline_review.missing_runs == (conditions.task,)
+assert result.baseline_review.major_error_count is None
+assert result.candidate_review.with_errors == (conditions.task,)
+assert result.candidate_review.major_error_count == 1
+```
+
+ここでの全試行は、予定した課題版ごとに基準と候補の各1枠です。同じ側の同一課題版に複数の実行記録を渡すと拒否します。再試行や手直しは `Usage` の内訳に含め、別の回答として加算しません。記録外の試行や途中の回答、手直し前後の原文・資料との内容照合は対象外です。両側で判定できた課題が異なり得るため、この一覧から勝敗や採用条件は決めません。
+
 ユニットテストは条件変更、欠落、重複、資料にない根拠版、保留とゼロ、観測値の上限超過を架空データで照合します。実行ログの真正性や、回答前に条件とキーが固定されたことの検証は記録側の責務です。製品ランタイムと通常 AI の実応答、実消費、手直し工数、事業上の効果は個別の評価で確認します。 [Python の検査手順](setup.md#検査する)・[初版の受入条件](acceptance.md#横断試験)

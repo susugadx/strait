@@ -257,11 +257,61 @@ class MatchedTotals:
 
 
 @dataclass(frozen=True)
+class MajorErrorReview:
+    """一方の全予定課題を、手動判定と記録の有無で課題順に分ける。"""
+
+    with_errors: tuple[Evidence, ...]
+    without_errors: tuple[Evidence, ...]
+    unreviewed_answers: tuple[Evidence, ...]
+    missing_answers: tuple[Evidence, ...]
+    missing_runs: tuple[Evidence, ...]
+
+    @property
+    def reviewed_count(self) -> int:
+        return len(self.with_errors) + len(self.without_errors)
+
+    @property
+    def major_error_count(self) -> int | None:
+        return len(self.with_errors) if self.reviewed_count else None
+
+
+def _major_error(run: Run) -> int | None:
+    return None if run.major_errors is None else int(bool(run.major_errors))
+
+
+def _review(rows: Iterable[tuple[Evidence, Run | None]]) -> MajorErrorReview:
+    with_errors, without_errors, unreviewed, missing_answers, missing_runs = [], [], [], [], []
+    for task, run in rows:
+        if run is None:
+            missing_runs.append(task)
+        elif run.answer is None:
+            missing_answers.append(task)
+        elif (error := _major_error(run)) is None:
+            unreviewed.append(task)
+        elif error:
+            with_errors.append(task)
+        else:
+            without_errors.append(task)
+    return MajorErrorReview(
+        tuple(with_errors), tuple(without_errors), tuple(unreviewed),
+        tuple(missing_answers), tuple(missing_runs),
+    )
+
+
+@dataclass(frozen=True)
 class Comparison:
     pairs: tuple[Pair, ...]
     blocked_tasks: tuple[Evidence, ...]
     totals: tuple[MatchedTotals, ...]
     observed_totals: tuple[MatchedTotals, ...] = ()
+
+    @property
+    def baseline_review(self) -> MajorErrorReview:
+        return _review((pair.case.conditions.task, pair.baseline) for pair in self.pairs)
+
+    @property
+    def candidate_review(self) -> MajorErrorReview:
+        return _review((pair.case.conditions.task, pair.candidate) for pair in self.pairs)
 
 
 def _usage_measures(usage: Usage) -> dict[str, int | None]:
@@ -284,7 +334,7 @@ def _measures(run: Run, checks: Checks) -> dict[str, int | None]:
         "unknown_evidence": len(checks.unknown_evidence),
         "wrong_hold_reasons": int(not checks.hold_matches),
         "wrong_next_checks": int(not checks.next_checks_match),
-        "tasks_with_major_errors": None if run.major_errors is None else int(bool(run.major_errors)),
+        "tasks_with_major_errors": _major_error(run),
         **_usage_measures(run.usage),
     }
 

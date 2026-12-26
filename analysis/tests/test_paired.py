@@ -3,7 +3,8 @@ import unittest
 
 from strait_analysis import Evidence
 from strait_analysis.paired import (
-    Case, Checks, Conditions, Judgment, Limits, MatchedTotals, Run, Usage, compare, summarize_comparison,
+    Case, Checks, Conditions, Judgment, Limits, MajorErrorReview, MatchedTotals, Run, Usage,
+    compare, summarize_comparison,
 )
 
 
@@ -153,8 +154,9 @@ class PairedTests(unittest.TestCase):
             ((CASE,), (GOOD,), (GOOD, GOOD), "duplicate run"),
             ((CASE,), (GOOD,), (other,), "unregistered task"),
         ):
-            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
-                compare(cases, baseline, candidate)
+            for evaluate in (compare, summarize_comparison):
+                with self.subTest(message=message, entry=evaluate), self.assertRaisesRegex(ValueError, message):
+                    evaluate(cases, baseline, candidate)
 
     def test_key_without_material_must_explicitly_hold(self):
         no_materials = replace(CONDITIONS, materials=())
@@ -229,6 +231,66 @@ class PairedTests(unittest.TestCase):
             with self.subTest(name=name):
                 item = metrics[name]
                 self.assertEqual((item.tasks, item.baseline, item.candidate), (tasks, left, right))
+
+    def test_one_sided_manual_review_does_not_change_paired_scores(self):
+        reviewed = replace(GOOD, major_errors=frozenset({"因果の誤断定", "損失の誤断定"}))
+        unreviewed = Run(CONDITIONS, replace(KEY, decision="実損あり"))
+        result = summarize_comparison((CASE,), (reviewed,), (unreviewed,))
+        self.assertEqual(result.pairs[0].baseline_checks, EXACT)
+        self.assertFalse(result.pairs[0].candidate_checks.decision_matches)
+        self.assertIn(MatchedTotals("tasks_with_major_errors", (), None, None), result.totals)
+        self.assertEqual(result.baseline_review.with_errors, (CONDITIONS.task,))
+        self.assertEqual(result.baseline_review.major_error_count, 1)
+        self.assertEqual(result.candidate_review.unreviewed_answers, (CONDITIONS.task,))
+        self.assertIsNone(result.candidate_review.major_error_count)
+
+        for run, expected in ((unreviewed, (0, None)), (GOOD, (1, 0))):
+            with self.subTest(labels=run.major_errors):
+                result = summarize_comparison((CASE,), (run,), (run,))
+                self.assertEqual(result.baseline_review, result.candidate_review)
+                review = result.baseline_review
+                self.assertEqual((review.reviewed_count, review.major_error_count), expected)
+
+    def test_each_side_keeps_every_planned_task_even_when_no_pair_can_be_scored(self):
+        tasks = tuple(Evidence("架空の課題", version) for version in range(1, 7))
+        conditions = tuple(replace(CONDITIONS, task=task) for task in tasks)
+        cases = tuple(Case(item, KEY) for item in conditions)
+        labels = frozenset({"誤断定"})
+        left = (
+            Run(conditions[4], None),
+            Run(conditions[3], KEY),
+            Run(conditions[2], KEY, major_errors=frozenset()),
+            Run(conditions[1], KEY, Usage(retries=2, edit_count=3), labels),
+            Run(replace(conditions[0], model="fictional-model-2"), KEY, major_errors=labels),
+        )
+        right = (
+            Run(conditions[0], KEY, major_errors=frozenset()),
+            Run(conditions[1], KEY),
+            Run(conditions[3], None),
+            Run(conditions[4], KEY, major_errors=labels),
+            Run(conditions[5], KEY, major_errors=labels),
+        )
+        result = summarize_comparison(cases, left, right)
+        self.assertEqual(result.blocked_tasks, tasks)
+        self.assertEqual(result.totals, ())
+        self.assertEqual(result.pairs[0].baseline_blockers, ("different_conditions",))
+        self.assertEqual(result.pairs[1].baseline_blockers, ("limit_exceeded",))
+        self.assertEqual(result.baseline_review, MajorErrorReview(
+            tasks[:2], (tasks[2],), (tasks[3],), (tasks[4],), (tasks[5],),
+        ))
+        self.assertEqual(result.candidate_review, MajorErrorReview(
+            tasks[4:], (tasks[0],), (tasks[1],), (tasks[3],), (tasks[2],),
+        ))
+        for review in (result.baseline_review, result.candidate_review):
+            self.assertEqual((review.reviewed_count, review.major_error_count), (3, 2))
+
+    def test_manual_review_requires_an_answer_and_a_set_of_labels(self):
+        for answer, labels in (
+            (None, frozenset()), (None, frozenset({"誤断定"})),
+            (KEY, {"誤断定"}), (KEY, frozenset({""})),
+        ):
+            with self.subTest(answer=answer, labels=labels), self.assertRaises(ValueError):
+                Run(CONDITIONS, answer, major_errors=labels)
 
     def test_observed_totals_include_unanswered_work_with_common_measurements(self):
         second = replace(CONDITIONS, task=Evidence("架空の追加課題", 2))
