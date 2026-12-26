@@ -40,7 +40,7 @@ class PythonSuiteTests(unittest.TestCase):
         self.assertEqual((code, len(calls), len(events)), (0, 6, 13))
         self.assertEqual(events[-1]["target"], "windows")
         self.assertTrue(events[-1]["ok"])
-        self.assertEqual([event["passed"] for event in events[1::2]], [309, 18, 7, 15, 36, 3])
+        self.assertEqual([event["passed"] for event in events[1::2]], [317, 18, 7, 15, 36, 3])
         arguments = [
             ["-m", "unittest", "discover", "-s", "tests", "-v"],
             ["tests/local/notifications.py", "-v"],

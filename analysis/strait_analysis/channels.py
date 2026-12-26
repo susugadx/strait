@@ -218,6 +218,11 @@ def aggregate_channel(
     if len(ordered) != series.period.length:
         return ChannelTotals(series, reason="missing")
 
+    return _totals(series, ordered)
+
+
+def _totals(series: ChannelSeries, ordered: tuple[ChannelObservation, ...]) -> ChannelTotals:
+    """全期間の照合を通った日別行を集計する。"""
     count = sum(row.count for row in ordered)
     if series.medium != "search_console":
         return ChannelTotals(series, count=count, observations=ordered)
@@ -230,3 +235,81 @@ def aggregate_channel(
         click_through_rate=Fraction(count, impressions) if impressions else None,
         reason=None if impressions else "zero_impressions",
     )
+
+
+@dataclass(frozen=True)
+class ChannelWindow:
+    period: Period
+    totals: ChannelTotals
+
+
+@dataclass(frozen=True)
+class ChannelComparison:
+    before: ChannelWindow
+    after: ChannelWindow
+    count_delta: int | None = None
+    impression_delta: int | None = None
+    ctr_delta: Fraction | None = None
+    reason: str | None = None
+
+
+def _compare_periods(full: ChannelTotals, before: Period, after: Period) -> ChannelComparison:
+    period = full.series.period
+    if (
+        not isinstance(before, Period) or not isinstance(after, Period)
+        or before.length != after.length or before.end >= after.start
+        or before.start < period.start or after.end > period.end
+    ):
+        raise ValueError("expected ordered equal-length windows within the channel period")
+
+    def window(span: Period) -> ChannelWindow:
+        # 許可と原本の期間は固定し、欠測のない日付順の行から対象日だけを選ぶ。
+        start = (span.start - period.start).days
+        rows = full.observations[start:start + span.length]
+        return ChannelWindow(span, _totals(full.series, rows))
+
+    if full.count is None:
+        return ChannelComparison(ChannelWindow(before, full), ChannelWindow(after, full), reason=full.reason)
+    first, second = window(before), window(after)
+    left, right = first.totals, second.totals
+    if left.finality != "final" or right.finality != "final":
+        return ChannelComparison(first, second, reason="provisional")
+    impression_delta = ctr_delta = None
+    if left.impressions is not None and right.impressions is not None:
+        impression_delta = right.impressions - left.impressions
+    if left.click_through_rate is not None and right.click_through_rate is not None:
+        ctr_delta = right.click_through_rate - left.click_through_rate
+    return ChannelComparison(first, second, right.count - left.count, impression_delta, ctr_delta)
+
+
+def compare_channel_periods(
+    series: ChannelSeries,
+    access: ChannelAccess,
+    observations: tuple[ChannelObservation, ...],
+    *,
+    before: Period,
+    after: Period,
+    now: datetime,
+) -> ChannelComparison:
+    """系列の全日を照合する分析用。暫定の件数は残し、差は両期の確定後に出す。"""
+    full = aggregate_channel(series, access, observations, now=now)
+    return _compare_periods(full, before, after)
+
+
+def compare_file_report_periods(
+    report: FileReport,
+    history: Iterable[FileRevision],
+    access: ChannelAccess,
+    *,
+    before: Period,
+    after: Period,
+    as_of: datetime,
+    now: datetime,
+    allowed: AccessCheck,
+    evidence: Evidence | None = None,
+) -> ChannelComparison:
+    """現在の許可で読める1版の全日を照合する分析用。Web の選択日集計とは区別する。"""
+    full = aggregate_file_report(
+        report, history, access, as_of=as_of, now=now, allowed=allowed, evidence=evidence,
+    )
+    return _compare_periods(full, before, after)

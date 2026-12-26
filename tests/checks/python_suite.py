@@ -47,7 +47,7 @@ class Suite:
         return names
 
 
-COMMON = (Suite("analysis/tests", 309), Suite("tests/local/notifications.py", 18))
+COMMON = (Suite("analysis/tests", 317), Suite("tests/local/notifications.py", 18))
 WINDOWS = COMMON + (
     Suite("tests/local/test_pipe_lines.py", 7),
     Suite("tests/local/test_lab_connection.py", 15),

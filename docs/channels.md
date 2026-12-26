@@ -40,6 +40,33 @@
 
 保存した集計の再確認には `aggregate_file_report` に `evidence` で原本と版を指定できます。日別総計と表示回数は同じ版から再計算します。指定なしなら判定時点の最新版を使います。現在の読取と集計の許可は毎回必要です。
 
+## 同じ系列の前期と後期を比較する
+
+`compare_channel_periods` は正規化済みの入力を、`compare_file_report_periods` は検索実績または GA4 のファイル履歴を受け取ります。それぞれ元の集計関数に渡す全入力と、前期 `before`、後期 `after` を指定します。UTC の両端を含む同じ日数で、全期間内かつ前期終了日より後に後期が始まる必要があります。違反すると `ValueError` になります。
+
+毎回、全期間の現在の許可を確認し、ファイルなら両期に同じ1版を使います。期間の間の日も含めて全日を照合し、欠測や原本の衝突、許可の失効で集計できないときは両期とも数値と根拠を返しません。比較には選んだ日の総計だけを使います。各期の `totals.observations` から日別の原本と版を参照できます。
+
+`analysis` で [架空の検索例](../analysis/tests/test_channel_periods.py)を読み込んで試せます。
+
+```python
+from tests.test_channel_periods import SEARCH, ACCESS, samples, BEFORE, AFTER, NOW
+from strait_analysis.channels import compare_channel_periods
+
+result = compare_channel_periods(SEARCH, ACCESS, samples(), before=BEFORE, after=AFTER, now=NOW)
+print(result.before.totals.series.period)  # 元の許可・集計範囲は5月1〜5日
+print(result.before.period, result.after.period)  # 表示する期間は1〜2日と4〜5日
+print(result.before.totals.count, result.after.totals.count, result.count_delta)  # 7 2 -5
+print(result.impression_delta, result.ctr_delta)  # -60 -1/50
+```
+
+差は後期から前期を引きます。検索の CTR は前期が7/100、後期が2/40で、差はマイナス2ポイントです。表示合計が0の期や、表示のない日にクリックがあった期は率と率差を保留し、件数差は残します。選択した日に暫定値があれば各期の件数と確度を示し、すべての差を保留します。異なる定義や対象を合算せず、差から原因や施策の採否を判断しません。
+
+### Web と CSV で比較するとき
+
+[Web の期間比較](file-comparison.md)と[CSV の期間総計](file-period-export.md)は、選んだ日だけを指標ごとに確認します。全期間を照合する上記の分析関数を Web 比較の出力元に使わず、現在の許可で照会した同じ版の日別実績を使います。
+
+例えば5月1〜2日が3件、4〜5日が1件の場合、3日だけ欠測なら分析は両期とも保留し、Web と CSV は選んだ日が確定していれば3件と1件を示します。全日が暫定なら分析は暫定の3件と1件を残し、差を保留します。Web と CSV は両期の総計を保留し、Web は差も保留します。
+
 ## 架空データで確かめる
 
 リポジトリの `analysis` ディレクトリで Python 3.12 を使います。
