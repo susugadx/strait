@@ -10,7 +10,7 @@ Ubuntu で[サーバーの CI](../.github/workflows/server.yml)と同じ分析�
 python3.12 -B tests/checks/python_suite.py common
 ```
 
-Windows でも `python.exe -B -X utf8 tests/checks/python_suite.py common` でこの2組を選べます。共通の327件が成功しても Windows の残り4組は未確認です。
+Windows でも `python.exe -B -X utf8 tests/checks/python_suite.py common` でこの2組を選べます。共通の335件が成功しても Windows の残り4組は未確認です。
 
 ## Windows の全6組
 
@@ -23,14 +23,14 @@ if ($LASTEXITCODE -ne 0) { throw 'Python の検査を完了できませんでし
 
 | 組の ID | 件数 | 範囲 |
 | --- | ---: | --- |
-| `analysis/tests` | 309 | 共通 |
+| `analysis/tests` | 317 | 共通 |
 | `tests/local/notifications.py` | 18 | 共通 |
 | `tests/local/test_pipe_lines.py` | 7 | Windows 手順で追加 |
 | `tests/local/test_lab_connection.py` | 15 | Windows 手順で追加 |
 | `tests/local/test_windows_cluster.py` | 36 | Windows 手順で追加 |
 | `tests/browser/test_browser_env.py` | 3 | Windows 手順で追加 |
 
-`windows` は共通分を含む388件です。Windows 以外で指定した場合は実行前に終了します。両方の範囲とも、分析は `analysis`、ほかの組はリポジトリのルートから同じ Python で実行します。すべて `-B` と `-v`、Windows ではさらに `-X utf8` を使います。
+`windows` は共通分を含む396件です。Windows 以外で指定した場合は実行前に終了します。両方の範囲とも、分析は `analysis`、ほかの組はリポジトリのルートから同じ Python で実行します。すべて `-B` と `-v`、Windows ではさらに `-X utf8` を使います。
 
 ## 結果の読み方
 
@@ -40,7 +40,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Python の検査を完了できませんでし
 
 終了値0のとき、各組の標準出力と標準エラーをそれぞれ 1 MiB（1,048,576 バイト）まで照合します。超過を検出するために各出力を最大でさらに1バイト読みます。どちらかが上限を超えたら、先頭だけでは判定せず `invalid_output` として `exit_code` に0を残し、後続を止めます。子が実行中に一時ファイルへ書き込む量はこの上限では制限されません。
 
-例えば分析309件の試験名から、所要時間を `1.234s`、改行を CRLF として成功時の標準エラーを組み立てると 53,853 バイトです。これは見積もりで、実行時の出力量は試験名や所要時間の桁数、改行で変わります。
+例えば分析317件の試験名から、所要時間を `1.234s`、改行を CRLF として成功時の標準エラーを組み立てると 55,177 バイトです。これは見積もりで、実行時の出力量は試験名や所要時間の桁数、改行で変わります。
 
 試験定義を確認できない場合は `invalid_definition` です。子の終了値を取得する前に入出力エラーが起きた場合は `execution_error` で、`exit_code` は `null` です。
 
