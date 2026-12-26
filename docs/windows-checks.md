@@ -66,6 +66,16 @@ $env:APP_URL = 'http://127.0.0.1:8000'
 
 [本人専用の一時領域](windows-local.md#windows-の試験用一時領域)を確認します。アクセス権の試験ではシステムの Windows PowerShell を呼び、実際に一時ファイルを作ります。DB やブラウザーはまだ起動しません。
 
+第1節の `Invoke-StraitNative` を使い、[Python の軽量検査](python-checks.md)の全6組を分析、通知、パイプ、DB 接続、Windows の隔離環境、ブラウザー環境の順に実行します。
+
+```powershell
+Invoke-StraitNative python.exe @('-B','-X','utf8','tests/checks/python_suite.py','windows','--progress')
+```
+
+各組の `finish` の件数を上のリンクの表と照合します。最終行の `target` が `windows`、`ok` が `true` で、`cases` の6組すべてが `passed` であることを確認します。Ubuntu の CI では `common` で最初の2組を実行します。
+
+個別に切り分けるときは、同じ環境で次の該当するコマンドを使います。成功した組を重ねて数えず、修正後は上の一括実行で全6組を確認します。
+
 ```powershell
 Push-Location analysis
 try {

@@ -24,11 +24,10 @@ jobs:
           package-manager-cache: false
       - name: Check secrets and Rust and Web dependencies
         run: bash .github/check-publication.sh
-      - name: Test daily analysis
-        working-directory: analysis
-        run: python3.12 -B -m unittest discover -s tests -v
-      - name: Test notification recovery with synthetic observations
-        run: python3.12 -B tests/local/notifications.py -v
+      - name: Test Python suite result validation
+        run: python3.12 -B tests/checks/test_python_suite.py -v
+      - name: Test daily analysis and notification recovery with synthetic observations
+        run: python3.12 -B tests/checks/python_suite.py common --progress
       - name: Test database migrations
         shell: bash
         run: |
